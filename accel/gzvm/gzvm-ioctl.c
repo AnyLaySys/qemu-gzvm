@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * GZVM accelerator: ioctl wrappers.
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #include "qemu/osdep.h"
 #include <sys/ioctl.h>
 #include "system/gzvm.h"

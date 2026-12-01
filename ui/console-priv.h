@@ -1,3 +1,8 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * QEMU UI Console
+ */
+
 #ifndef CONSOLE_PRIV_H
 #define CONSOLE_PRIV_H
 

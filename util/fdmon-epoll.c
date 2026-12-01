@@ -1,3 +1,7 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * epoll(7) file descriptor monitoring
+ */
 
 #include "qemu/osdep.h"
 #include <sys/epoll.h>

@@ -1,4 +1,14 @@
+/*
+ * QEMU Hypervisor.framework (HVF) support
+ *
+ * Copyright Google Inc., 2017
+ *
+ * This work is licensed under the terms of the GNU GPL, version 2 or later.
+ * See the COPYING file in the top-level directory.
+ *
+ */
 
+/* header to be included in non-HVF-specific code */
 
 #ifndef HVF_H
 #define HVF_H

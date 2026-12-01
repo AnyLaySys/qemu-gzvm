@@ -1,3 +1,7 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Host specific cpu identification for AArch64.
+ */
 
 #ifndef HOST_CPUINFO_H
 #define HOST_CPUINFO_H

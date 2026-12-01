@@ -1,3 +1,8 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * Copyright (C) 2021 OpenSynergy GmbH
+ */
+
 #ifndef VIRTIO_SND_IF_H
 #define VIRTIO_SND_IF_H
 

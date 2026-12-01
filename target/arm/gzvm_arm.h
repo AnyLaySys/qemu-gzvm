@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * ARM target: GZVM declarations.
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #ifndef GZVM_ARM_H
 #define GZVM_ARM_H
 

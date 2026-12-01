@@ -1,3 +1,11 @@
+/*
+ * ARM kernel loader.
+ *
+ * Copyright (c) 2006-2007 CodeSourcery.
+ * Written by Paul Brook
+ *
+ * This code is licensed under the GPL.
+ */
 
 #include "qemu/osdep.h"
 #include "qemu/datadir.h"

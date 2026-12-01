@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Android AAudio backend.
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 
 #include "qemu/osdep.h"
 #include "qemu/module.h"

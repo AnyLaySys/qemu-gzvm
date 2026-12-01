@@ -1,3 +1,11 @@
+/*
+ * Target Long Definitions
+ *
+ * Copyright (c) 2003 Fabrice Bellard
+ * Copyright (c) 2023 Linaro Ltd
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
 
 #ifndef _TARGET_LONG_H_
 #define _TARGET_LONG_H_

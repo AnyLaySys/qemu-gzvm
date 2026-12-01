@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * ARM virt machine: GZVM hooks.
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #ifndef VIRT_GZVM_H
 #define VIRT_GZVM_H
 

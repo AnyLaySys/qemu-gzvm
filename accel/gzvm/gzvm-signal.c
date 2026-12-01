@@ -1,5 +1,8 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * Demand-paging fallback for GZVM guest memory.
+ *
+ * Copyright (c) 2026 AnyLaySys
  *
  * QEMU maps guest RAM with mmap() but the kernel does not back every page with
  * physical memory upfront.  When the GZ hypervisor accesses an unmapped page

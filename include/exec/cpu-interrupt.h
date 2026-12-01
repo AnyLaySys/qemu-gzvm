@@ -1,3 +1,9 @@
+/*
+ * Flags for use with cpu_interrupt()
+ *
+ * Copyright (c) 2003 Fabrice Bellard
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ */
 
 #ifndef CPU_INTERRUPT_H
 #define CPU_INTERRUPT_H

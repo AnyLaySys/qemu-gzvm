@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Android GL display backend (AGL).
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #include "qemu/osdep.h"
 
 #ifdef __ANDROID__

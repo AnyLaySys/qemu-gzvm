@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+
 #ifndef _LINUX_FW_CFG_H
 #define _LINUX_FW_CFG_H
 

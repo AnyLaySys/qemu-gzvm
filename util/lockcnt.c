@@ -1,3 +1,12 @@
+/*
+ * QemuLockCnt implementation
+ *
+ * Copyright Red Hat, Inc. 2017
+ *
+ * Author:
+ *   Paolo Bonzini <pbonzini@redhat.com>
+ */
+
 #include "qemu/osdep.h"
 #include "qemu/lockcnt.h"
 #include "qemu/thread.h"

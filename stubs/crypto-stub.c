@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Crypto stubs for the trimmed system emulator.
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #include "qemu/osdep.h"
 #include <sys/random.h>
 #include "qapi/error.h"

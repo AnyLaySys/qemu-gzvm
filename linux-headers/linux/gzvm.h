@@ -1,6 +1,4 @@
-/*
-SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note 
-*/
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 #ifndef __LINUX_GZVM_H__
 #define __LINUX_GZVM_H__
 

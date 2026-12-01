@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * GZVM accelerator: MMIO and system event exits.
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #include "qemu/osdep.h"
 #include "qemu/error-report.h"
 #include "exec/cpu-common.h"

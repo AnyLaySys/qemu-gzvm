@@ -1,3 +1,10 @@
+/*
+ * Copyright (C) 2016, Emilio G. Cota <cota@braap.org>
+ *
+ * License: GNU GPL, version 2 or later.
+ *   See the COPYING file in the top-level directory.
+ */
+
 #ifndef QEMU_QDIST_H
 #define QEMU_QDIST_H
 

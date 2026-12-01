@@ -1,3 +1,12 @@
+/*
+ * ARM kernel loader.
+ *
+ * Copyright (c) 2006 CodeSourcery.
+ * Written by Paul Brook
+ *
+ * This code is licensed under the LGPL.
+ *
+ */
 
 #ifndef HW_ARM_BOOT_H
 #define HW_ARM_BOOT_H

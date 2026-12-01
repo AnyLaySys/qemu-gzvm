@@ -1,3 +1,9 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later WITH Linux-syscall-note */
+/*
+ * Definitions for virtio I2C Adpter
+ *
+ * Copyright (c) 2021 Intel Corporation. All rights reserved.
+ */
 
 #ifndef _LINUX_VIRTIO_I2C_H
 #define _LINUX_VIRTIO_I2C_H

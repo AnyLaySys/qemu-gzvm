@@ -1,3 +1,10 @@
+/*
+ * IOThread Virtqueue Mapping
+ *
+ * Copyright Red Hat, Inc
+ *
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
 
 #ifndef HW_VIRTIO_IOTHREAD_VQ_MAPPING_H
 #define HW_VIRTIO_IOTHREAD_VQ_MAPPING_H

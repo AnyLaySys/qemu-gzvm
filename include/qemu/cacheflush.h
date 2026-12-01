@@ -1,3 +1,9 @@
+/*
+ * Flush the host cpu caches.
+ *
+ * This work is licensed under the terms of the GNU GPL, version 2 or later.
+ * See the COPYING file in the top-level directory.
+ */
 
 #ifndef QEMU_CACHEFLUSH_H
 #define QEMU_CACHEFLUSH_H

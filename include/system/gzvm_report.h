@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * GZVM accelerator: log helpers.
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #ifndef GZVM_REPORT_H
 #define GZVM_REPORT_H
 

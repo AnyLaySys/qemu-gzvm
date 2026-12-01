@@ -1,3 +1,12 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * GZVM accelerator: AccelClass and AccelOpsClass implementation.
+ *
+ * Copyright IBM, Corp. 2008
+ * Copyright Red Hat, Inc. 2008
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #include "qemu/osdep.h"
 #include "qemu/error-report.h"
 #include "qemu/thread.h"

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 AnyLaySys
+
 gzvm_ss = ss.source_set()
 gzvm_ss.add(files(
   'gzvm.c',

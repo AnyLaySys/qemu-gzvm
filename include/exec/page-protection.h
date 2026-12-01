@@ -1,3 +1,11 @@
+/*
+ * QEMU page protection definitions.
+ *
+ *  Copyright (c) 2003 Fabrice Bellard
+ *
+ * SPDX-License-Identifier: LGPL-2.1+
+ */
+
 #ifndef EXEC_PAGE_PROT_COMMON_H
 #define EXEC_PAGE_PROT_COMMON_H
 

@@ -1,0 +1,22 @@
+qemu-gzvm
+=========
+
+This tree is derived from QEMU. QEMU is Copyright (c) 2003-2025
+Fabrice Bellard and the QEMU Project developers, and is distributed
+under the GNU General Public License, version 2. See LICENSE and
+COPYING.
+
+Many files are modified from QEMU sources. The copyright and license
+notices in the corresponding QEMU sources apply to that material; see
+the git history for the changes made in this tree. Headers that were
+missing from the trimmed tree were restored from the QEMU v10.1.0
+sources.
+
+The GZVM accelerator and the Android integration code are
+Copyright (c) 2026 AnyLaySys and are distributed under the GNU
+General Public License, version 2 or later, unless a file states
+otherwise. Changes made to existing QEMU files are also
+Copyright (c) 2026 AnyLaySys.
+
+QEMU is a trademark of Fabrice Bellard. This project is not the upstream
+QEMU project.

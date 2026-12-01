@@ -1,3 +1,11 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * ARM virt machine: GZVM memory map and boot adjustments.
+ *
+ * Copyright (c) 2013 Linaro Limited
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #include "qemu/osdep.h"
 #include "qemu/units.h"
 #include "hw/arm/virt.h"

@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * GZVM accelerator: public interface.
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #ifndef QEMU_GZVM_H
 #define QEMU_GZVM_H
 

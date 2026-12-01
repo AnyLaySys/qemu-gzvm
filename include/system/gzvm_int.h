@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * GZVM accelerator: internal state.
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #ifndef GZVM_INT_H
 #define GZVM_INT_H
 

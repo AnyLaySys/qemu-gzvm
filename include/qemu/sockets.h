@@ -1,3 +1,4 @@
+/* headers to use the BSD sockets */
 
 #ifndef QEMU_SOCKETS_H
 #define QEMU_SOCKETS_H

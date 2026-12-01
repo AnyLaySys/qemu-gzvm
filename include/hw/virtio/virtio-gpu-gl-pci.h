@@ -1,3 +1,11 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Virtio GPU GL PCI device interface.
+ *
+ * Copyright Red Hat, Inc. 2013-2014
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #ifndef HW_VIRTIO_GPU_GL_PCI_H
 #define HW_VIRTIO_GPU_GL_PCI_H
 

@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * Virtio-iommu definition v0.12
+ *
+ * Copyright (C) 2019 Arm Ltd.
+ */
+
 #ifndef _LINUX_VIRTIO_IOMMU_H
 #define _LINUX_VIRTIO_IOMMU_H
 

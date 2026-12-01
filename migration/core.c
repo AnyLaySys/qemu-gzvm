@@ -1,3 +1,9 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Migration stubs for the trimmed system emulator.
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
 
 #include "qemu/osdep.h"
 #include "qapi/error.h"

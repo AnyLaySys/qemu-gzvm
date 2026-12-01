@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Android GL display backend (AGL) interface.
+ *
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #ifndef QEMU_UI_AGL_H
 #define QEMU_UI_AGL_H
 

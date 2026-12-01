@@ -1,3 +1,11 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * GICv3 CPU interface stubs for GZVM.
+ *
+ * Copyright (c) 2016 Linaro Limited
+ * Copyright (c) 2026 AnyLaySys
+ */
+
 #include "qemu/osdep.h"
 #include "hw/intc/arm_gicv3_common.h"
 #include "gicv3_internal.h"
