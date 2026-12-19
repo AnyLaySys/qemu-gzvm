@@ -16,5 +16,6 @@
 #include "block-backend-global-state.h"
 #include "block-backend-io.h"
 
+/* DO NOT ADD ANYTHING IN HERE. USE ONE OF THE HEADERS INCLUDED ABOVE */
 
 #endif

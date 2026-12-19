@@ -55,6 +55,8 @@ static bool (*qis_equal[QTYPE__MAX])(const QObject *, const QObject *) = {
 
 bool qobject_is_equal(const QObject *x, const QObject *y)
 {
+    /* We cannot test x == y because an object does not need to be
+     * equal to itself (e.g. NaN floats are not). */
 
     if (!x && !y) {
         return true;

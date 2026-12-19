@@ -20,6 +20,7 @@
 #define gzvm_slots_unlock(s)  qemu_mutex_unlock(&(s)->slots_lock)
 gzvm_slot *gzvm_find_slot_by_addr_locked(GZVMState *s, uint64_t addr);
 void gzvm_install_sigsegv_handler(void);
+int gzvm_init_vcpu(CPUState *cpu);
 void gzvm_init_vcpu_sigsegv(void);
 void gzvm_signal_update_regions(GZVMState *s);
 void gzvm_cleanup_mem_state(void);
@@ -36,7 +37,6 @@ int gzvm_handle_fail_entry(CPUState *cpu, struct gzvm_vcpu_run *run);
 int gzvm_handle_internal_error(CPUState *cpu, struct gzvm_vcpu_run *run);
 int gzvm_handle_unknown_exit(CPUState *cpu, struct gzvm_vcpu_run *run);
 
-/* gzvm_add_irqfd() / gzvm_remove_irqfd() are declared in system/gzvm.h. */
 extern MemoryListener gzvm_ioeventfd_listener;
 extern MemoryListener gzvm_io_listener;
 

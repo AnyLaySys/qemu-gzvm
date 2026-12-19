@@ -22,18 +22,20 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
-#include "qemu/error-report.h"
-#include "audio.h"
+#include "qemu/audio.h"
 
-#define AUDIO_CAP "mixeng"
 #include "audio_int.h"
+#ifdef FLOAT_MIXENG
+#include "qemu/error-report.h"
+#endif
 
+/* 8 bit */
 #define ENDIAN_CONVERSION natural
 #define ENDIAN_CONVERT(v) (v)
 
+/* Signed 8 bit */
 #define BSIZE 8
 #define ITYPE int
 #define IN_MIN SCHAR_MIN
@@ -48,6 +50,7 @@
 #undef ITYPE
 #undef SHIFT
 
+/* Unsigned 8 bit */
 #define BSIZE 8
 #define ITYPE uint
 #define IN_MIN 0
@@ -63,6 +66,7 @@
 #undef ENDIAN_CONVERT
 #undef ENDIAN_CONVERSION
 
+/* Signed 16 bit */
 #define BSIZE 16
 #define ITYPE int
 #define IN_MIN SHRT_MIN
@@ -86,6 +90,7 @@
 #undef ITYPE
 #undef SHIFT
 
+/* Unsigned 16 bit */
 #define BSIZE 16
 #define ITYPE uint
 #define IN_MIN 0
@@ -107,6 +112,7 @@
 #undef ITYPE
 #undef SHIFT
 
+/* Signed 32 bit */
 #define BSIZE 32
 #define ITYPE int
 #define IN_MIN INT32_MIN
@@ -130,6 +136,7 @@
 #undef ITYPE
 #undef SHIFT
 
+/* Unsigned 32 bit */
 #define BSIZE 32
 #define ITYPE uint
 #define IN_MIN 0
@@ -265,6 +272,7 @@ f_sample *mixeng_clip[2][2][2][3] = {
 #define CONV_NATURAL_FLOAT(x) (x)
 #define CLIP_NATURAL_FLOAT(x) (x)
 #else
+/* macros to map [-1.f, 1.f] <-> [INT32_MIN, INT32_MAX + 1] */
 static const float float_scale = (int64_t)INT32_MAX + 1;
 #define CONV_NATURAL_FLOAT(x) ((x) * float_scale)
 
@@ -276,10 +284,15 @@ static const float float_scale_reciprocal = 1.f / ((int64_t)INT32_MAX + 1);
 #endif
 #endif
 
+#define F32_TO_F32S(v) \
+    bswap32((union { uint32_t i; float f; }){ .f = (v) }.i)
+#define F32S_TO_F32(v) \
+    ((union { uint32_t i; float f; }){ .i = bswap32(v) }.f)
+
 static void conv_natural_float_to_mono(struct st_sample *dst, const void *src,
                                        int samples)
 {
-    float *in = (float *)src;
+    const float *in = src;
 
     while (samples--) {
         dst->r = dst->l = CONV_NATURAL_FLOAT(*in++);
@@ -287,10 +300,21 @@ static void conv_natural_float_to_mono(struct st_sample *dst, const void *src,
     }
 }
 
+static void conv_swap_float_to_mono(struct st_sample *dst, const void *src,
+                                    int samples)
+{
+    const uint32_t *in_f32s = src;
+
+    while (samples--) {
+        dst->r = dst->l = CONV_NATURAL_FLOAT(F32S_TO_F32(*in_f32s++));
+        dst++;
+    }
+}
+
 static void conv_natural_float_to_stereo(struct st_sample *dst, const void *src,
                                          int samples)
 {
-    float *in = (float *)src;
+    const float *in = src;
 
     while (samples--) {
         dst->l = CONV_NATURAL_FLOAT(*in++);
@@ -299,15 +323,33 @@ static void conv_natural_float_to_stereo(struct st_sample *dst, const void *src,
     }
 }
 
-t_sample *mixeng_conv_float[2] = {
-    conv_natural_float_to_mono,
-    conv_natural_float_to_stereo,
+static void conv_swap_float_to_stereo(struct st_sample *dst, const void *src,
+                                      int samples)
+{
+    const uint32_t *in_f32s = src;
+
+    while (samples--) {
+        dst->l = CONV_NATURAL_FLOAT(F32S_TO_F32(*in_f32s++));
+        dst->r = CONV_NATURAL_FLOAT(F32S_TO_F32(*in_f32s++));
+        dst++;
+    }
+}
+
+t_sample *mixeng_conv_float[2][2] = {
+    {
+        conv_natural_float_to_mono,
+        conv_swap_float_to_mono,
+    },
+    {
+        conv_natural_float_to_stereo,
+        conv_swap_float_to_stereo,
+    }
 };
 
 static void clip_natural_float_from_mono(void *dst, const struct st_sample *src,
                                          int samples)
 {
-    float *out = (float *)dst;
+    float *out = dst;
 
     while (samples--) {
         *out++ = CLIP_NATURAL_FLOAT(src->l + src->r);
@@ -315,10 +357,21 @@ static void clip_natural_float_from_mono(void *dst, const struct st_sample *src,
     }
 }
 
+static void clip_swap_float_from_mono(void *dst, const struct st_sample *src,
+                                      int samples)
+{
+    uint32_t *out_f32s = dst;
+
+    while (samples--) {
+        *out_f32s++ = F32_TO_F32S(CLIP_NATURAL_FLOAT(src->l + src->r));
+        src++;
+    }
+}
+
 static void clip_natural_float_from_stereo(
     void *dst, const struct st_sample *src, int samples)
 {
-    float *out = (float *)dst;
+    float *out = dst;
 
     while (samples--) {
         *out++ = CLIP_NATURAL_FLOAT(src->l);
@@ -327,12 +380,30 @@ static void clip_natural_float_from_stereo(
     }
 }
 
-f_sample *mixeng_clip_float[2] = {
-    clip_natural_float_from_mono,
-    clip_natural_float_from_stereo,
+static void clip_swap_float_from_stereo(
+    void *dst, const struct st_sample *src, int samples)
+{
+    uint32_t *out_f32s = dst;
+
+    while (samples--) {
+        *out_f32s++ = F32_TO_F32S(CLIP_NATURAL_FLOAT(src->l));
+        *out_f32s++ = F32_TO_F32S(CLIP_NATURAL_FLOAT(src->r));
+        src++;
+    }
+}
+
+f_sample *mixeng_clip_float[2][2] = {
+    {
+        clip_natural_float_from_mono,
+        clip_swap_float_from_mono,
+    },
+    {
+        clip_natural_float_from_stereo,
+        clip_swap_float_from_stereo,
+    }
 };
 
-void audio_sample_to_uint64(const void *samples, int pos,
+void audio_sample_to_uint64(const st_sample *sample, int pos,
                             uint64_t *left, uint64_t *right)
 {
 #ifdef FLOAT_MIXENG
@@ -340,14 +411,13 @@ void audio_sample_to_uint64(const void *samples, int pos,
         "Coreaudio and floating point samples are not supported by replay yet");
     abort();
 #else
-    const struct st_sample *sample = samples;
     sample += pos;
     *left = sample->l;
     *right = sample->r;
 #endif
 }
 
-void audio_sample_from_uint64(void *samples, int pos,
+void audio_sample_from_uint64(st_sample *sample, int pos,
                             uint64_t left, uint64_t right)
 {
 #ifdef FLOAT_MIXENG
@@ -355,15 +425,45 @@ void audio_sample_from_uint64(void *samples, int pos,
         "Coreaudio and floating point samples are not supported by replay yet");
     abort();
 #else
-    struct st_sample *sample = samples;
     sample += pos;
     sample->l = left;
     sample->r = right;
 #endif
 }
 
+/*
+ * August 21, 1998
+ * Copyright 1998 Fabrice Bellard.
+ *
+ * [Rewrote completely the code of Lance Norskog And Sundry
+ * Contributors with a more efficient algorithm.]
+ *
+ * This source code is freely redistributable and may be used for
+ * any purpose.  This copyright notice must be maintained.
+ * Lance Norskog And Sundry Contributors are not responsible for
+ * the consequences of using this software.
+ */
 
+/*
+ * Sound Tools rate change effect file.
+ */
+/*
+ * Linear Interpolation.
+ *
+ * The use of fractional increment allows us to use no buffer. It
+ * avoid the problems at the end of the buffer we had with the old
+ * method which stored a possibly big buffer of size
+ * lcm(in_rate,out_rate).
+ *
+ * Limited to 16 bit samples and sampling frequency <= 65535 Hz. If
+ * the input & output frequencies are equal, a delay of one sample is
+ * introduced.  Limited to processing 32-bit count worth of samples.
+ *
+ * 1 << FRAC_BITS evaluating to zero in several places.  Changed with
+ * an (unsigned long) cast to make it safe.  MarkMLl 2/1/99
+ */
 
+/* Private data */
 struct rate {
     uint64_t opos;
     uint64_t opos_inc;
@@ -371,12 +471,16 @@ struct rate {
     struct st_sample ilast;          /* last sample in the input stream */
 };
 
+/*
+ * Prepare processing.
+ */
 void *st_rate_start (int inrate, int outrate)
 {
     struct rate *rate = g_new0(struct rate, 1);
 
     rate->opos = 0;
 
+    /* increment */
     rate->opos_inc = ((uint64_t) inrate << 32) / outrate;
 
     rate->ipos = 0;
@@ -398,6 +502,17 @@ void st_rate_stop (void *opaque)
     g_free (opaque);
 }
 
+/**
+ * st_rate_frames_out() - returns the number of frames the resampling code
+ * generates from frames_in frames
+ *
+ * @opaque: pointer to struct rate
+ * @frames_in: number of frames
+ *
+ * When upsampling, there may be more than one correct result. In this case,
+ * the function returns the maximum number of output frames the resampling
+ * code can generate.
+ */
 uint32_t st_rate_frames_out(void *opaque, uint32_t frames_in)
 {
     struct rate *rate = opaque;
@@ -409,13 +524,16 @@ uint32_t st_rate_frames_out(void *opaque, uint32_t frames_in)
         return frames_in;
     }
 
+    /* no output frame without at least one input frame */
     if (!frames_in) {
         return 0;
     }
 
+    /* last frame read was at rate->ipos - 1 */
     ipos_end = rate->ipos - 1 + frames_in;
     opos_end = (uint64_t)ipos_end << 32;
 
+    /* last frame written was at rate->opos - rate->opos_inc */
     if (opos_end + rate->opos_inc <= rate->opos) {
         return 0;
     }
@@ -425,6 +543,16 @@ uint32_t st_rate_frames_out(void *opaque, uint32_t frames_in)
     return opos_delta % rate->opos_inc ? frames_out : frames_out - 1;
 }
 
+/**
+ * st_rate_frames_in() - returns the number of frames needed to
+ * get frames_out frames after resampling
+ *
+ * @opaque: pointer to struct rate
+ * @frames_out: number of frames
+ *
+ * When downsampling, there may be more than one correct result. In this
+ * case, the function returns the maximum number of input frames needed.
+ */
 uint32_t st_rate_frames_in(void *opaque, uint32_t frames_out)
 {
     struct rate *rate = opaque;
@@ -441,13 +569,16 @@ uint32_t st_rate_frames_in(void *opaque, uint32_t frames_out)
     } else {
         uint64_t offset;
 
+        /* add offset = ceil(opos_inc) to opos and ipos to avoid an underflow */
         offset = (rate->opos_inc + (1ULL << 32) - 1) & ~((1ULL << 32) - 1);
         opos_start = rate->opos + offset;
         ipos_start = rate->ipos + (offset >> 32);
     }
+    /* last frame written was at opos_start - rate->opos_inc */
     opos_end = opos_start - rate->opos_inc + rate->opos_inc * frames_out;
     ipos_end = (opos_end >> 32) + 1;
 
+    /* last frame read was at ipos_start - 1 */
     return ipos_end + 1 > ipos_start ? ipos_end + 1 - ipos_start : 0;
 }
 

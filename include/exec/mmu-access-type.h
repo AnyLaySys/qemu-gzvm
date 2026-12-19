@@ -5,7 +5,6 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-
 #ifndef EXEC_MMU_ACCESS_TYPE_H
 #define EXEC_MMU_ACCESS_TYPE_H
 

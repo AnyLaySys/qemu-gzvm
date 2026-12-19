@@ -8,10 +8,11 @@
 
 #include "qemu/osdep.h"
 #include "qemu/module.h"
-#include "audio.h"
+#include "qemu/audio.h"
 
 #define AUDIO_CAP "aaudio"
 #include "audio_int.h"
+#include "qemu/error-report.h"
 
 #include <aaudio/AAudio.h>
 
@@ -49,7 +50,7 @@ static aaudio_format_t qemu_to_aaudio_fmt(AudioFormat fmt)
     case AUDIO_FORMAT_F32:
         return AAUDIO_FORMAT_PCM_FLOAT;
     default:
-        dolog("Unsupported audio format %d, falling back to S16\n", fmt);
+        error_report("Unsupported audio format %d, falling back to S16\n", fmt);
         return AAUDIO_FORMAT_PCM_I16;
     }
 }
@@ -88,7 +89,7 @@ static AAudioStream *aaudio_open_stream(struct audsettings *as,
 
     res = AAudio_createStreamBuilder(&builder);
     if (res != AAUDIO_OK) {
-        dolog("AAudio_createStreamBuilder failed: %d\n", res);
+        error_report("AAudio_createStreamBuilder failed: %d\n", res);
         return NULL;
     }
 
@@ -110,7 +111,7 @@ static AAudioStream *aaudio_open_stream(struct audsettings *as,
     AAudioStreamBuilder_delete(builder);
 
     if (res != AAUDIO_OK) {
-        dolog("AAudioStreamBuilder_openStream failed: %d\n", res);
+        error_report("AAudioStreamBuilder_openStream failed: %d\n", res);
         return NULL;
     }
 
@@ -122,9 +123,7 @@ static AAudioStream *aaudio_open_stream(struct audsettings *as,
     return stream;
 }
 
-
-static int aaudio_init_out(HWVoiceOut *hw, struct audsettings *as,
-                           void *drv_opaque)
+static int aaudio_init_out(HWVoiceOut *hw, struct audsettings *as)
 {
     AAudioVoiceOut *aa = (AAudioVoiceOut *)hw;
 
@@ -207,9 +206,7 @@ static void aaudio_enable_out(HWVoiceOut *hw, bool enable)
     }
 }
 
-
-static int aaudio_init_in(HWVoiceIn *hw, struct audsettings *as,
-                          void *drv_opaque)
+static int aaudio_init_in(HWVoiceIn *hw, struct audsettings *as)
 {
     AAudioVoiceIn *aa = (AAudioVoiceIn *)hw;
 
@@ -260,7 +257,7 @@ static size_t aaudio_read(HWVoiceIn *hw, void *buf, size_t len)
 
     nread = AAudioStream_read(aa->stream, buf, frames, 0);
     if (nread < 0) {
-        dolog("AAudioStream_read failed: %d\n", nread);
+        error_report("AAudioStream_read failed: %d\n", nread);
         return 0;
     }
 
@@ -285,46 +282,34 @@ static void aaudio_enable_in(HWVoiceIn *hw, bool enable)
     }
 }
 
-
-static void *aaudio_audio_init(Audiodev *dev, Error **errp)
+static void aaudio_class_init(ObjectClass *klass, const void *data)
 {
-    return &aaudio_audio_init; /* non-NULL = success */
+    AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_CLASS(klass);
+
+    k->max_voices_out = 1;
+    k->max_voices_in = 1;
+    k->voice_size_out = sizeof(AAudioVoiceOut);
+    k->voice_size_in = sizeof(AAudioVoiceIn);
+    k->init_out = aaudio_init_out;
+    k->fini_out = aaudio_fini_out;
+    k->write = aaudio_write;
+    k->buffer_get_free = aaudio_buffer_get_free;
+    k->run_buffer_out = audio_generic_run_buffer_out;
+    k->enable_out = aaudio_enable_out;
+    k->init_in = aaudio_init_in;
+    k->fini_in = aaudio_fini_in;
+    k->read = aaudio_read;
+    k->run_buffer_in = audio_generic_run_buffer_in;
+    k->enable_in = aaudio_enable_in;
 }
 
-static void aaudio_audio_fini(void *opaque)
-{
-    (void)opaque;
-}
-
-static struct audio_pcm_ops aaudio_pcm_ops = {
-    .init_out       = aaudio_init_out,
-    .fini_out       = aaudio_fini_out,
-    .write          = aaudio_write,
-    .buffer_get_free = aaudio_buffer_get_free,
-    .run_buffer_out = audio_generic_run_buffer_out,
-    .enable_out     = aaudio_enable_out,
-
-    .init_in        = aaudio_init_in,
-    .fini_in        = aaudio_fini_in,
-    .read           = aaudio_read,
-    .run_buffer_in  = audio_generic_run_buffer_in,
-    .enable_in      = aaudio_enable_in,
+static const TypeInfo aaudio_types[] = {
+    {
+        .name = "audio-aaudio",
+        .parent = TYPE_AUDIO_MIXENG_BACKEND,
+        .class_init = aaudio_class_init,
+    },
 };
 
-static struct audio_driver aaudio_audio_driver = {
-    .name           = "aaudio",
-    .descr          = "Android AAudio audio",
-    .init           = aaudio_audio_init,
-    .fini           = aaudio_audio_fini,
-    .pcm_ops        = &aaudio_pcm_ops,
-    .max_voices_out = 1,
-    .max_voices_in  = 1,
-    .voice_size_out = sizeof(AAudioVoiceOut),
-    .voice_size_in  = sizeof(AAudioVoiceIn),
-};
-
-static void register_audio_aaudio(void)
-{
-    audio_driver_register(&aaudio_audio_driver);
-}
-type_init(register_audio_aaudio);
+DEFINE_TYPES(aaudio_types)
+module_obj("audio-aaudio");

@@ -21,7 +21,7 @@
 #define HW_GPEX_H
 
 #include "exec/hwaddr.h"
-#include "hw/sysbus.h"
+#include "hw/core/sysbus.h"
 #include "hw/pci/pci_device.h"
 #include "hw/pci/pcie_host.h"
 #include "qom/object.h"
@@ -33,7 +33,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(GPEXHost, GPEX_HOST)
 OBJECT_DECLARE_SIMPLE_TYPE(GPEXRootState, GPEX_ROOT_DEVICE)
 
 struct GPEXRootState {
+    /*< private >*/
     PCIDevice parent_obj;
+    /*< public >*/
 };
 
 struct GPEXConfig {
@@ -43,11 +45,15 @@ struct GPEXConfig {
     MemMapEntry pio;
     int         irq;
     PCIBus      *bus;
+    bool        pci_native_hotplug;
+    bool        preserve_config;
 };
 
 typedef struct GPEXIrq GPEXIrq;
 struct GPEXHost {
+    /*< private >*/
     PCIExpressHost parent_obj;
+    /*< public >*/
 
     GPEXRootState gpex_root;
 

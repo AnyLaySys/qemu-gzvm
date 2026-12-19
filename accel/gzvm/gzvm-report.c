@@ -7,6 +7,9 @@
 
 #include "qemu/osdep.h"
 #include "system/gzvm_report.h"
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 static const char *gz_color_for(const char *msg)
 {
@@ -58,6 +61,9 @@ void gz_report_at(const char *file, const char *func, int line,
     va_start(ap, fmt);
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "QEMU-GZVM", "%s: %s", func, msg);
+#endif
     fprintf(stderr, " %s\xe2\x80\xa2%s %s %s:%s:%d\n", gz_color_for(msg),
             gz_normal, msg, gz_file_name(file), func, line);
 }

@@ -562,10 +562,10 @@ static void *agl_render_thread(void *opaque)
             glViewport(viewport_x, viewport_y,
                        viewport_width, viewport_height);
             glBindTexture(GL_TEXTURE_2D, source_texture);
-            qemu_gl_run_texture_blit(gls);
+            qemu_gl_run_texture_blit(gls, false);
         }
 
-        egl_fb_setup_default(&win_fb, window_width, window_height);
+        egl_fb_setup_default(&win_fb, window_width, window_height, 0, 0);
         if (frame.cursor && frame.cursor_on) {
             double scale_x = (double)viewport_width / source_width;
             double scale_y = (double)viewport_height / source_height;
@@ -580,7 +580,7 @@ static void *agl_render_thread(void *opaque)
                 (frame.cursor_x - frame.cursor->hot_x) * scale_x;
             cursor_y = window_height - viewport_y - viewport_height +
                 (frame.cursor_y - frame.cursor->hot_y) * scale_y;
-            egl_texture_blend(gls, &win_fb, &cursor_fb,
+            egl_texture_blend(gls, &win_fb, &cursor_fb, false,
                               cursor_x, cursor_y, scale_x, scale_y);
         }
         pthread_mutex_lock(&agl.lock);
@@ -831,7 +831,7 @@ static void agl_refresh(DisplayChangeListener *dcl)
     bool refresh_changed;
     bool output_changed;
 
-    graphic_hw_update(dcl->con);
+    qemu_console_hw_update(dcl->con);
     pthread_mutex_lock(&agl.lock);
     refresh_rate = agl.refresh_rate;
     output_width = agl.output_width;
@@ -845,12 +845,12 @@ static void agl_refresh(DisplayChangeListener *dcl)
     if (refresh_changed) {
         uint64_t interval = MAX(1ULL, 1000000ULL / refresh_rate);
 
-        update_displaychangelistener(dcl, interval);
+        qemu_console_listener_set_refresh(dcl, interval);
         agl.applied_refresh_rate = refresh_rate;
     }
     if ((refresh_changed || output_changed) &&
-        dpy_ui_info_supported(dcl->con)) {
-        QemuUIInfo info = *dpy_get_ui_info(dcl->con);
+        qemu_console_ui_info_supported(dcl->con)) {
+        QemuUIInfo info = *qemu_console_get_ui_info(dcl->con);
 
         if (refresh_rate) {
             info.refresh_rate = refresh_rate;
@@ -859,7 +859,7 @@ static void agl_refresh(DisplayChangeListener *dcl)
             info.width = output_width;
             info.height = output_height;
         }
-        dpy_set_ui_info(dcl->con, &info, false);
+        qemu_console_set_ui_info(dcl->con, &info, false);
         agl.applied_output_width = output_width;
         agl.applied_output_height = output_height;
     }
@@ -893,6 +893,63 @@ static void agl_display_early_init(DisplayOptions *options)
     display_opengl = 1;
 }
 
+static EGLSurface qemu_egl_rn_surface = EGL_NO_SURFACE;
+
+static bool agl_egl_init(Error **errp)
+{
+    static const EGLint config_attrs[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 5,
+        EGL_GREEN_SIZE, 5,
+        EGL_BLUE_SIZE, 5,
+        EGL_ALPHA_SIZE, 0,
+        EGL_NONE,
+    };
+    static const EGLint context_attrs[] = {
+        EGL_CONTEXT_CLIENT_VERSION, 3,
+        EGL_NONE,
+    };
+    static const EGLint surface_attrs[] = {
+        EGL_WIDTH, 1,
+        EGL_HEIGHT, 1,
+        EGL_NONE,
+    };
+    EGLint major;
+    EGLint minor;
+    EGLint count;
+
+    qemu_egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (qemu_egl_display == EGL_NO_DISPLAY ||
+        !eglInitialize(qemu_egl_display, &major, &minor) ||
+        !eglBindAPI(EGL_OPENGL_ES_API) ||
+        !eglChooseConfig(qemu_egl_display, config_attrs, &qemu_egl_config,
+                         1, &count) || count != 1) {
+        error_setg(errp, "egl: initialization failed: %s",
+                   qemu_egl_get_error_string());
+        return false;
+    }
+    qemu_egl_rn_ctx = eglCreateContext(qemu_egl_display, qemu_egl_config,
+                                       EGL_NO_CONTEXT, context_attrs);
+    if (qemu_egl_rn_ctx == EGL_NO_CONTEXT) {
+        error_setg(errp, "egl: context creation failed: %s",
+                   qemu_egl_get_error_string());
+        return false;
+    }
+    qemu_egl_rn_surface = eglCreatePbufferSurface(qemu_egl_display,
+                                                  qemu_egl_config,
+                                                  surface_attrs);
+    if (qemu_egl_rn_surface == EGL_NO_SURFACE ||
+        !eglMakeCurrent(qemu_egl_display, qemu_egl_rn_surface,
+                        qemu_egl_rn_surface, qemu_egl_rn_ctx)) {
+        error_setg(errp, "egl: pbuffer setup failed: %s",
+                   qemu_egl_get_error_string());
+        return false;
+    }
+    qemu_egl_mode = DISPLAY_GL_MODE_ES;
+    return true;
+}
+
 static void agl_display_init(DisplayState *ds, DisplayOptions *options)
 {
     EGLint attrs[] = {
@@ -904,7 +961,7 @@ static void agl_display_init(DisplayState *ds, DisplayOptions *options)
     int i;
 
     assert(options->type == DISPLAY_TYPE_AGL);
-    if (!egl_init(NULL, DISPLAY_GL_MODE_ES, &err)) {
+    if (!agl_egl_init(&err)) {
         error_report_err(err);
         exit(1);
     }
@@ -937,11 +994,9 @@ static void agl_display_init(DisplayState *ds, DisplayOptions *options)
         return;
     }
 
-    agl.dcl.ops = &agl_dcl_ops;
-    agl.dcl.con = console;
     agl.dgc.ops = &agl_gl_ops;
     qemu_console_set_display_gl_ctx(console, &agl.dgc);
-    register_displaychangelistener(&agl.dcl);
+    qemu_console_register_listener(console, &agl.dcl, &agl_dcl_ops);
     if (pthread_create(&agl.thread, NULL, agl_render_thread, NULL)) {
         error_report("AGL: renderer thread creation failed");
         exit(1);

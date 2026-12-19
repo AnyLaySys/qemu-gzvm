@@ -23,6 +23,9 @@
 #ifndef SCSI_CONSTANTS_H
 #define SCSI_CONSTANTS_H
 
+/*
+ *      SCSI opcodes
+ */
 
 #define TEST_UNIT_READY       0x00
 #define REWIND                0x01
@@ -146,14 +149,24 @@
 #define MECHANISM_STATUS      0xbd
 #define READ_CD               0xbe
 #define SEND_DVD_STRUCTURE    0xbf
+#define PR_HELPER_CLEANUP     0xff /* vendor-specific QEMU command */
 
+/*
+ * SERVICE ACTION IN subcodes
+ */
 #define SAI_READ_CAPACITY_16  0x10
 
+/*
+ * READ POSITION service action codes
+ */
 #define SHORT_FORM_BLOCK_ID  0x00
 #define SHORT_FORM_VENDOR_SPECIFIC 0x01
 #define LONG_FORM            0x06
 #define EXTENDED_FORM        0x08
 
+/*
+ *  SAM Status codes
+ */
 
 #define GOOD                 0x00
 #define CHECK_CONDITION      0x02
@@ -169,6 +182,9 @@
 
 #define STATUS_MASK          0x3e
 
+/*
+ *  SENSE KEYS
+ */
 
 #define NO_SENSE            0x00
 #define RECOVERED_ERROR     0x01
@@ -185,6 +201,9 @@
 #define MISCOMPARE          0x0e
 
 
+/*
+ *  DEVICE TYPES
+ */
 
 #define TYPE_DISK           0x00
 #define TYPE_TAPE           0x01
@@ -206,6 +225,7 @@
 #define TYPE_INACTIVE       0x20
 #define TYPE_NO_LUN         0x7f
 
+/* Mode page codes for mode sense/set */
 #define MODE_PAGE_VENDOR_SPECIFIC             0x00
 #define MODE_PAGE_R_W_ERROR                   0x01
 #define MODE_PAGE_HD_GEOMETRY                 0x04
@@ -219,8 +239,11 @@
 #define MODE_PAGE_CAPABILITIES                0x2a
 #define MODE_PAGE_APPLE_VENDOR                0x30
 #define MODE_PAGE_ALLS                        0x3f
+/* Not in Mt. Fuji, but in ATAPI 2.6 -- deprecated now in favor
+ * of MODE_PAGE_SENSE_POWER */
 #define MODE_PAGE_CDROM                       0x0d
 
+/* Event notification classes for GET EVENT STATUS NOTIFICATION */
 #define GESN_NO_EVENTS                0
 #define GESN_OPERATIONAL_CHANGE       1
 #define GESN_POWER_MANAGEMENT         2
@@ -229,6 +252,7 @@
 #define GESN_MULTIPLE_HOSTS           5
 #define GESN_DEVICE_BUSY              6
 
+/* Event codes for MEDIA event status notification */
 #define MEC_NO_CHANGE                 0
 #define MEC_EJECT_REQUESTED           1
 #define MEC_NEW_MEDIA                 2
@@ -240,7 +264,16 @@
 #define MS_TRAY_OPEN                  1
 #define MS_MEDIA_PRESENT              2
 
+/*
+ * Based on values from <linux/cdrom.h> but extending CD_MINS
+ * to the maximum common size allowed by the Orange's Book ATIP
+ *
+ * 90 and 99 min CDs are also available but using them as the
+ * upper limit reduces the effectiveness of the heuristic to
+ * detect DVDs burned to less than 25% of their maximum capacity
+ */
 
+/* Some generally useful CD-ROM information */
 #define CD_MINS                       80 /* max. minutes per CD */
 #define CD_SECS                       60 /* seconds per minute */
 #define CD_FRAMES                     75 /* frames per second */
@@ -248,7 +281,12 @@
 #define CD_MAX_BYTES       (CD_MINS * CD_SECS * CD_FRAMES * CD_FRAMESIZE)
 #define CD_MAX_SECTORS     (CD_MAX_BYTES / 512)
 
+/*
+ * The MMC values are not IDE specific and might need to be moved
+ * to a common header if they are also needed for the SCSI emulation
+ */
 
+/* Profile list from MMC-6 revision 1 table 91 */
 #define MMC_PROFILE_NONE                0x0000
 #define MMC_PROFILE_CD_ROM              0x0008
 #define MMC_PROFILE_CD_R                0x0009
@@ -281,5 +319,36 @@
 #define XCOPY_DESC_OFFSET 16
 #define IDENT_DESCR_TGT_DESCR_SIZE 32
 #define XCOPY_BLK2BLK_SEG_DESC_SIZE 28
+
+/*
+ * PERSISTENT RESERVATION IN service action codes
+ */
+#define PRI_READ_KEYS           0x00
+#define PRI_READ_RESERVATION    0x01
+#define PRI_REPORT_CAPABILITIES 0x02
+#define PRI_READ_FULL_STATUS    0x03
+
+/*
+ * PERSISTENT RESERVATION OUT service action codes
+ */
+#define PRO_REGISTER                            0x00
+#define PRO_RESERVE                             0x01
+#define PRO_RELEASE                             0x02
+#define PRO_CLEAR                               0x03
+#define PRO_PREEMPT                             0x04
+#define PRO_PREEMPT_AND_ABORT                   0x05
+#define PRO_REGISTER_AND_IGNORE_EXISTING_KEY    0x06
+#define PRO_REGISTER_AND_MOVE                   0x07
+#define PRO_REPLACE_LOST_RESERVATION            0x08
+
+/*
+ * Persistent reservation types
+ */
+#define PR_TYPE_WRITE_EXCLUSIVE             0x1
+#define PR_TYPE_EXCLUSIVE_ACCESS            0x3
+#define PR_TYPE_WRITE_EXCLUSIVE_REG_ONLY    0x5
+#define PR_TYPE_EXCLUSIVE_ACCESS_REG_ONLY   0x6
+#define PR_TYPE_WRITE_EXCLUSIVE_ALL_REGS    0x7
+#define PR_TYPE_EXCLUSIVE_ACCESS_ALL_REGS   0x8
 
 #endif

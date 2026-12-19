@@ -11,7 +11,6 @@
  * See the COPYING.LIB file in the top-level directory.
  *
  */
-
 #ifndef QLIT_H
 #define QLIT_H
 
@@ -48,5 +47,9 @@ struct QLitDictEntry {
     { .type = QTYPE_QDICT, .value.qdict = (val) }
 #define QLIT_QLIST(val) \
     { .type = QTYPE_QLIST, .value.qlist = (val) }
+
+bool qlit_equal_qobject(const QLitObject *lhs, const QObject *rhs);
+
+QObject *qobject_from_qlit(const QLitObject *qlit);
 
 #endif /* QLIT_H */

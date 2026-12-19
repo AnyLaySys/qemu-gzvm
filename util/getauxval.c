@@ -25,6 +25,9 @@
 #include "qemu/osdep.h"
 
 #ifdef CONFIG_GETAUXVAL
+/* Don't inline this in qemu/osdep.h, because pulling in <sys/auxv.h> for
+   the system declaration of getauxval pulls in the system <elf.h>, which
+   conflicts with qemu's version.  */
 
 #include <sys/auxv.h>
 
@@ -35,6 +38,8 @@ unsigned long qemu_getauxval(unsigned long key)
 #elif defined(__linux__)
 #include "elf.h"
 
+/* Our elf.h doesn't contain Elf32_auxv_t and Elf64_auxv_t, which is ok because
+   that just makes it easier to define it properly for the host here.  */
 typedef struct {
     unsigned long a_type;
     unsigned long a_val;
@@ -48,6 +53,8 @@ static const ElfW_auxv_t *qemu_init_auxval(void)
     ssize_t size = 512, r, ofs;
     int fd;
 
+    /* Allocate some initial storage.  Make sure the first entry is set
+       to end-of-list, so that we've got a valid list in case of error.  */
     auxv = a = g_malloc(size);
     a[0].a_type = 0;
     a[0].a_val = 0;
@@ -57,9 +64,11 @@ static const ElfW_auxv_t *qemu_init_auxval(void)
         return a;
     }
 
+    /* Read the first SIZE bytes.  Hopefully, this covers everything.  */
     r = read(fd, a, size);
 
     if (r == size) {
+        /* Continue to expand until we do get a partial read.  */
         do {
             ofs = size;
             size *= 2;

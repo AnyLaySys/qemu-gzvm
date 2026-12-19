@@ -10,15 +10,20 @@
 #ifndef TRACE__EVENT_INTERNAL_H
 #define TRACE__EVENT_INTERNAL_H
 
-#define TRACE_VCPU_EVENT_NONE ((uint32_t)-1)
-
+/**
+ * TraceEvent:
+ * @id: Unique event identifier.
+ * @name: Event name.
+ * @dstate: Dynamic tracing state
+ *
+ * Opaque generic description of a tracing event.
+ */
 typedef struct TraceEvent {
+#ifdef CONFIG_TRACE_SIMPLE
     uint32_t id;
+#endif
     const char * name;
-    const bool sstate;
-    uint16_t *dstate;
+    uint8_t *dstate;
 } TraceEvent;
-
-void trace_event_set_state_dynamic_init(TraceEvent *ev, bool state);
 
 #endif /* TRACE__EVENT_INTERNAL_H */

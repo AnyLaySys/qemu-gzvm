@@ -24,12 +24,13 @@
 
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "qapi/qapi-builtin-type-infos.h"
 #include "system/system.h"
 #include "qapi/visitor.h"
 #include "qemu/error-report.h"
 #include "system/reset.h"
-#include "hw/qdev-core.h"
-#include "hw/boards.h"
+#include "hw/core/qdev.h"
+#include "hw/core/boards.h"
 
 typedef struct FWBootEntry FWBootEntry;
 
@@ -72,10 +73,20 @@ void qemu_boot_set(const char *boot_order, Error **errp)
 
 void validate_bootdevices(const char *devices, Error **errp)
 {
+    /* We just do some generic consistency checks */
     const char *p;
     int bitmap = 0;
 
     for (p = devices; *p != '\0'; p++) {
+        /* Allowed boot devices are:
+         * a-b: floppy disk drives
+         * c-f: IDE disk drives
+         * g-m: machine implementation dependent drives
+         * n-p: network devices
+         * It's up to each machine implementation to check if the given boot
+         * devices match the actual hardware implementation and firmware
+         * features.
+         */
         if (*p < 'a' || *p > 'p') {
             error_setg(errp, "Invalid boot device '%c'", *p);
             return;
@@ -95,14 +106,17 @@ void restore_boot_order(void *opaque)
 
     switch (bootcount++) {
     case 0:
+        /* First boot: use the one-time config */
         return;
     case 1:
+        /* Second boot: restore normal boot order */
         if (boot_set_handler) {
             qemu_boot_set(normal_boot_order, &error_abort);
         }
         g_free(normal_boot_order);
         return;
     default:
+        /* Subsequent boots: keep using normal boot order */
         return;
     }
 }
@@ -225,6 +239,13 @@ static char *get_boot_device_path(DeviceState *dev, bool ignore_suffixes,
     return bootpath;
 }
 
+/*
+ * This function returns null terminated string that consist of new line
+ * separated device paths.
+ *
+ * memory pointed by "size" is assigned total length of the array in bytes
+ *
+ */
 char *get_boot_devices_list(size_t *size)
 {
     FWBootEntry *i;
@@ -284,11 +305,13 @@ static void device_set_bootindex(Object *obj, Visitor *v, const char *name,
     if (!visit_type_int32(v, name, &boot_index, errp)) {
         return;
     }
+    /* check whether bootindex is present in fw_boot_order list  */
     check_boot_index(boot_index, &local_err);
     if (local_err) {
         error_propagate(errp, local_err);
         return;
     }
+    /* change bootindex to a new one */
     *prop->bootindex = boot_index;
 
     add_boot_device_path(*prop->bootindex, prop->dev, prop->suffix);
@@ -314,12 +337,13 @@ void device_add_bootindex_property(Object *obj, int32_t *bootindex,
     prop->suffix = suffix;
     prop->dev = dev;
 
-    object_property_add(obj, name, "int32",
+    object_property_add(obj, name, "int32", &int32_type_info,
                         device_get_bootindex,
                         device_set_bootindex,
                         property_release_bootindex,
                         prop);
 
+    /* initialize devices' bootindex property to -1 */
     object_property_set_int(obj, name, -1, NULL);
 }
 

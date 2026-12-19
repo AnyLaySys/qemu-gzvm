@@ -11,6 +11,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qapi/error.h"
 #include "qemu/cutils.h"
 #include "qemu/event_notifier.h"
 #include "qemu/main-loop.h"
@@ -20,8 +21,13 @@
 #endif
 
 #ifdef CONFIG_EVENTFD
+/*
+ * Initialize @e with existing file descriptor @fd.
+ * @fd must be a genuine eventfd object, emulation with pipe won't do.
+ */
 void event_notifier_init_fd(EventNotifier *e, int fd)
 {
+    assert(fd >= 0);
     e->rfd = fd;
     e->wfd = fd;
     e->initialized = true;
@@ -32,6 +38,7 @@ int event_notifier_init(EventNotifier *e, int active)
 {
     int fds[2];
     int ret;
+    Error *local_err = NULL;
 
 #ifdef CONFIG_EVENTFD
     ret = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -48,11 +55,11 @@ int event_notifier_init(EventNotifier *e, int active)
         if (!g_unix_open_pipe(fds, FD_CLOEXEC, NULL)) {
             return -errno;
         }
-        if (!g_unix_set_fd_nonblocking(fds[0], true, NULL)) {
+        if (!qemu_set_blocking(fds[0], false, &local_err)) {
             ret = -errno;
             goto fail;
         }
-        if (!g_unix_set_fd_nonblocking(fds[1], true, NULL)) {
+        if (!qemu_set_blocking(fds[1], false, &local_err)) {
             ret = -errno;
             goto fail;
         }
@@ -66,6 +73,7 @@ int event_notifier_init(EventNotifier *e, int active)
     return 0;
 
 fail:
+    error_report_err(local_err);
     close(fds[0]);
     close(fds[1]);
     return ret;
@@ -89,12 +97,21 @@ void event_notifier_cleanup(EventNotifier *e)
 
 int event_notifier_get_fd(const EventNotifier *e)
 {
+    assert(e->initialized);
+    assert(e->rfd >= 0);
     return e->rfd;
 }
 
 int event_notifier_get_wfd(const EventNotifier *e)
 {
+    assert(e->initialized);
+    assert(e->wfd >= 0);
     return e->wfd;
+}
+
+bool event_notifier_initialized(const EventNotifier *e)
+{
+    return e->initialized;
 }
 
 int event_notifier_set(EventNotifier *e)
@@ -110,6 +127,7 @@ int event_notifier_set(EventNotifier *e)
         ret = write(e->wfd, &value, sizeof(value));
     } while (ret < 0 && errno == EINTR);
 
+    /* EAGAIN is fine, a read must be pending.  */
     if (ret < 0 && errno != EAGAIN) {
         return -errno;
     }
@@ -126,6 +144,7 @@ int event_notifier_test_and_clear(EventNotifier *e)
         return 0;
     }
 
+    /* Drain the notify pipe.  For eventfd, only 8 bytes will be read.  */
     value = 0;
     do {
         len = read(e->rfd, buffer, sizeof(buffer));

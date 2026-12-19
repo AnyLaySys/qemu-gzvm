@@ -58,9 +58,10 @@
 #include <lwp.h>
 #endif
 
+#include "qemu/memalign.h"
 #include "qemu/mmap-alloc.h"
 
-#define MAX_MEM_PREALLOC_THREAD_COUNT 16
+#define MAX_MEM_PREALLOC_THREAD_COUNT 32
 
 struct MemsetThread;
 
@@ -85,6 +86,7 @@ struct MemsetThread {
 };
 typedef struct MemsetThread MemsetThread;
 
+/* used by sigbus_handler() */
 static MemsetContext *sigbus_memset_context;
 struct sigaction sigbus_oldact;
 static QemuMutex sigbus_mutex;
@@ -97,6 +99,7 @@ int qemu_get_thread_id(void)
 #if defined(__linux__)
     return syscall(SYS_gettid);
 #elif defined(__FreeBSD__)
+    /* thread id is up to INT_MAX */
     long tid;
     thr_self(&tid);
     return (int)tid;
@@ -157,7 +160,15 @@ bool qemu_write_pidfile(const char *path, Error **errp)
             goto fail_close;
         }
 
+        /*
+         * Now make sure the path we locked is the same one that now
+         * exists on the filesystem.
+         */
         if (stat(path, &a) < 0) {
+            /*
+             * PID file disappeared, someone else must be racing with
+             * us, so try again.
+             */
             close(fd);
             continue;
         }
@@ -166,6 +177,10 @@ bool qemu_write_pidfile(const char *path, Error **errp)
             break;
         }
 
+        /*
+         * PID file was recreated, someone else must be racing with
+         * us, so try again.
+         */
         close(fd);
     }
 
@@ -189,17 +204,28 @@ fail_close:
     return false;
 }
 
+/* alloc shared memory pages */
 void *qemu_anon_ram_alloc(size_t size, uint64_t *alignment, bool shared,
                           bool noreserve)
 {
     const uint32_t qemu_map_flags = (shared ? QEMU_MAP_SHARED : 0) |
                                     (noreserve ? QEMU_MAP_NORESERVE : 0);
     size_t align = QEMU_VMALLOC_ALIGN;
+#ifndef EMSCRIPTEN
     void *ptr = qemu_ram_mmap(-1, size, align, qemu_map_flags, 0);
 
     if (ptr == MAP_FAILED) {
         return NULL;
     }
+#else
+    /*
+     * qemu_ram_mmap is not implemented for Emscripten. Use qemu_memalign
+     * for the anonymous allocation. noreserve is ignored as there is no swap
+     * space on Emscripten, and shared is ignored as there is no other
+     * processes on Emscripten.
+     */
+    void *ptr = qemu_memalign(align, size);
+#endif
 
     if (alignment) {
         *alignment = align;
@@ -212,24 +238,31 @@ void *qemu_anon_ram_alloc(size_t size, uint64_t *alignment, bool shared,
 void qemu_anon_ram_free(void *ptr, size_t size)
 {
     trace_qemu_anon_ram_free(ptr, size);
+#ifndef EMSCRIPTEN
     qemu_ram_munmap(-1, ptr, size);
+#else
+    /*
+     * qemu_ram_munmap is not implemented for Emscripten and qemu_memalign
+     * was used for the allocation. Use the corresponding freeing function
+     * here.
+     */
+    qemu_vfree(ptr);
+#endif
 }
 
-void qemu_socket_set_block(int fd)
+bool qemu_set_blocking(int fd, bool block, Error **errp)
 {
-    g_unix_set_fd_nonblocking(fd, false, NULL);
-}
+    g_autoptr(GError) err = NULL;
 
-int qemu_socket_try_set_nonblock(int fd)
-{
-    return g_unix_set_fd_nonblocking(fd, true, NULL) ? 0 : -errno;
-}
+    if (!g_unix_set_fd_nonblocking(fd, !block, &err)) {
+        error_setg_errno(errp, errno,
+                         "Can't set file descriptor %d %s: %s", fd,
+                         block ? "blocking" : "non-blocking",
+                         err->message);
+        return false;
+    }
 
-void qemu_socket_set_nonblock(int fd)
-{
-    int f;
-    f = qemu_socket_try_set_nonblock(fd);
-    assert(f == 0);
+    return true;
 }
 
 int socket_set_fast_reuse(int fd)
@@ -272,6 +305,15 @@ int qemu_socketpair(int domain, int type, int protocol, int sv[2])
     return ret;
 }
 
+void qemu_clear_cloexec(int fd)
+{
+    int f;
+    f = fcntl(fd, F_GETFD);
+    assert(f != -1);
+    f = fcntl(fd, F_SETFD, f & ~FD_CLOEXEC);
+    assert(f != -1);
+}
+
 char *
 qemu_get_local_state_dir(void)
 {
@@ -312,6 +354,18 @@ static void sigbus_handler(int signal)
     }
 
 #ifdef CONFIG_LINUX
+    /*
+     * We assume that the MCE SIGBUS handler could have been registered. We
+     * should never receive BUS_MCEERR_AO on any of our threads, but only on
+     * the main thread registered for PR_MCE_KILL_EARLY. Further, we should not
+     * receive BUS_MCEERR_AR triggered by action of other threads on one of
+     * our threads. So, no need to check for unrelated SIGBUS when seeing one
+     * for our threads.
+     *
+     * We will forward to the MCE handler, which will either handle the SIGBUS
+     * or reinstall the default SIGBUS handler and reraise the SIGBUS. The
+     * default SIGBUS handler will crash the process, so we don't care.
+     */
     if (sigbus_oldact.sa_flags & SA_SIGINFO) {
         sigbus_oldact.sa_sigaction(signal, siginfo, ctx);
         return;
@@ -326,12 +380,18 @@ static void *do_touch_pages(void *arg)
     sigset_t set, oldset;
     int ret = 0;
 
+    /*
+     * On Linux, the page faults from the loop below can cause mmap_sem
+     * contention with allocation of the thread stacks.  Do not start
+     * clearing until all threads have been created.
+     */
     qemu_mutex_lock(&page_mutex);
     while (!memset_args->context->all_threads_created) {
         qemu_cond_wait(&page_cond, &page_mutex);
     }
     qemu_mutex_unlock(&page_mutex);
 
+    /* unblock SIGBUS */
     sigemptyset(&set);
     sigaddset(&set, SIGBUS);
     pthread_sigmask(SIG_UNBLOCK, &set, &oldset);
@@ -344,6 +404,14 @@ static void *do_touch_pages(void *arg)
         size_t hpagesize = memset_args->hpagesize;
         size_t i;
         for (i = 0; i < numpages; i++) {
+            /*
+             * Read & write back the same value, so we don't
+             * corrupt existing user/app data that might be
+             * stored.
+             *
+             * 'volatile' to stop compiler optimizing this away
+             * to a no-op
+             */
             *(volatile char *)addr = *addr;
             addr += hpagesize;
         }
@@ -359,6 +427,7 @@ static void *do_madv_populate_write_pages(void *arg)
     char * const addr = memset_args->addr;
     int ret = 0;
 
+    /* See do_touch_pages(). */
     qemu_mutex_lock(&page_mutex);
     while (!memset_args->context->all_threads_created) {
         qemu_cond_wait(&page_cond, &page_mutex);
@@ -381,9 +450,12 @@ static inline int get_memset_num_threads(size_t hpagesize, size_t numpages,
         ret = MIN(MIN(host_procs, MAX_MEM_PREALLOC_THREAD_COUNT), max_threads);
     }
 
+    /* Especially with gigantic pages, don't create more threads than pages. */
     ret = MIN(ret, numpages);
+    /* Don't start threads to prealloc comparatively little memory. */
     ret = MIN(ret, MAX(1, hpagesize * numpages / (64 * MiB)));
 
+    /* In case sysconf() fails, we fall back to single threaded */
     return ret;
 }
 
@@ -414,6 +486,10 @@ static int touch_all_pages(char *area, size_t hpagesize, size_t numpages,
     int ret, i = 0;
     char *addr = area;
 
+    /*
+     * Asynchronous preallocation is only allowed when using MADV_POPULATE_WRITE
+     * and prealloc context for thread placement.
+     */
     if (!use_madv_populate_write || !tc) {
         async = false;
     }
@@ -428,6 +504,10 @@ static int touch_all_pages(char *area, size_t hpagesize, size_t numpages,
     }
 
     if (use_madv_populate_write) {
+        /*
+         * Avoid creating a single thread for MADV_POPULATE_WRITE when
+         * preallocating synchronously.
+         */
         if (context->num_threads == 1 && !async) {
             ret = 0;
             if (qemu_madvise(area, hpagesize * numpages,
@@ -464,6 +544,10 @@ static int touch_all_pages(char *area, size_t hpagesize, size_t numpages,
     }
 
     if (async) {
+        /*
+         * async requests currently require the BQL. Add it to the list and kick
+         * preallocation off during qemu_finish_async_prealloc_mem().
+         */
         assert(bql_locked());
         QLIST_INSERT_HEAD(&memset_contexts, context, next);
         return 0;
@@ -491,6 +575,7 @@ bool qemu_finish_async_prealloc_mem(Error **errp)
     int ret = 0, tmp;
     MemsetContext *context, *next_context;
 
+    /* Waiting for preallocation requires the BQL. */
     assert(bql_locked());
     if (QLIST_EMPTY(&memset_contexts)) {
         return true;
@@ -530,12 +615,24 @@ bool qemu_prealloc_mem(int fd, char *area, size_t sz, int max_threads,
 {
     static gsize initialized;
     int ret;
+#ifndef EMSCRIPTEN
     size_t hpagesize = qemu_fd_getpagesize(fd);
+#else
+    /*
+     * mmap-alloc.c is excluded from Emscripten build, so qemu_fd_getpagesize
+     * is unavailable. Fallback to the lower level implementation.
+     */
+    size_t hpagesize = qemu_real_host_page_size();
+#endif
     size_t numpages = DIV_ROUND_UP(sz, hpagesize);
     bool use_madv_populate_write;
     struct sigaction act;
     bool rv = true;
 
+    /*
+     * Sense on every invocation, as MADV_POPULATE_WRITE cannot be used for
+     * some special mappings, such as mapping /dev/mem.
+     */
     use_madv_populate_write = madv_populate_write_possible(area, hpagesize);
 
     if (!use_madv_populate_write) {
@@ -563,6 +660,7 @@ bool qemu_prealloc_mem(int fd, char *area, size_t sz, int max_threads,
         }
     }
 
+    /* touch pages simultaneously */
     ret = touch_all_pages(area, hpagesize, numpages, max_threads, tc, async,
                           use_madv_populate_write);
     if (ret) {
@@ -574,6 +672,7 @@ bool qemu_prealloc_mem(int fd, char *area, size_t sz, int max_threads,
     if (!use_madv_populate_write) {
         ret = sigaction(SIGBUS, &sigbus_oldact, NULL);
         if (ret) {
+            /* Terminate QEMU since it can't recover from error */
             perror("qemu_prealloc_mem: failed to reinstall signal handler");
             exit(1);
         }
@@ -587,6 +686,7 @@ char *qemu_get_pid_name(pid_t pid)
     char *name = NULL;
 
 #if defined(__FreeBSD__)
+    /* BSDs don't have /proc, but they provide a nice substitute */
     struct kinfo_proc *proc = kinfo_getproc(pid);
 
     if (proc) {
@@ -594,6 +694,7 @@ char *qemu_get_pid_name(pid_t pid)
         free(proc);
     }
 #else
+    /* Assume a system with reasonable procfs */
     char *pid_path;
     size_t len;
 
@@ -615,14 +716,23 @@ void *qemu_alloc_stack(size_t *sz)
 #endif
     size_t pagesz = qemu_real_host_page_size();
 #ifdef _SC_THREAD_STACK_MIN
+    /* avoid stacks smaller than _SC_THREAD_STACK_MIN */
     long min_stack_sz = sysconf(_SC_THREAD_STACK_MIN);
     *sz = MAX(MAX(min_stack_sz, 0), *sz);
 #endif
+    /* adjust stack size to a multiple of the page size */
     *sz = ROUND_UP(*sz, pagesz);
+    /* allocate one extra page for the guard page */
     *sz += pagesz;
 
     flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #if defined(MAP_STACK) && defined(__OpenBSD__)
+    /* Only enable MAP_STACK on OpenBSD. Other OS's such as
+     * Linux/FreeBSD/NetBSD have a flag with the same name
+     * but have differing functionality. OpenBSD will SEGV
+     * if it spots execution with a stack pointer pointing
+     * at memory that was not allocated with MAP_STACK.
+     */
     flags |= MAP_STACK;
 #endif
 
@@ -632,6 +742,7 @@ void *qemu_alloc_stack(size_t *sz)
         abort();
     }
 
+    /* Stack grows down -- guard page at the bottom. */
     if (mprotect(ptr, pagesz, PROT_NONE) != 0) {
         perror("failed to set up stack guard page");
         abort();
@@ -647,7 +758,7 @@ void *qemu_alloc_stack(size_t *sz)
 }
 
 #ifdef CONFIG_DEBUG_STACK_USAGE
-static unsigned int max_stack_usage;
+static __thread unsigned int max_stack_usage;
 #endif
 
 void qemu_free_stack(void *stack, size_t sz)
@@ -673,6 +784,15 @@ void qemu_free_stack(void *stack, size_t sz)
     munmap(stack, sz);
 }
 
+/*
+ * Disable CFI checks.
+ * We are going to call a signal handler directly. Such handler may or may not
+ * have been defined in our binary, so there's no guarantee that the pointer
+ * used to set the handler is a cfi-valid pointer. Since the handlers are
+ * stored in kernel memory, changing the handler to an attacker-defined
+ * function requires being able to call a sigaction() syscall,
+ * which is not as easy as overwriting a pointer in memory.
+ */
 QEMU_DISABLE_CFI
 void sigaction_invoke(struct sigaction *action,
                       struct qemu_signalfd_siginfo *info)
@@ -682,8 +802,16 @@ void sigaction_invoke(struct sigaction *action,
     si.si_errno = info->ssi_errno;
     si.si_code = info->ssi_code;
 
+    /* Convert the minimal set of fields defined by POSIX.
+     * Positive si_code values are reserved for kernel-generated
+     * signals, where the valid siginfo fields are determined by
+     * the signal number.  But according to POSIX, it is unspecified
+     * whether SI_USER and SI_QUEUE have values less than or equal to
+     * zero.
+     */
     if (info->ssi_code == SI_USER || info->ssi_code == SI_QUEUE ||
         info->ssi_code <= 0) {
+        /* SIGTERM, etc.  */
         si.si_pid = info->ssi_pid;
         si.si_uid = info->ssi_uid;
     } else if (info->ssi_signo == SIGILL || info->ssi_signo == SIGFPE ||
@@ -716,6 +844,12 @@ int qemu_msync(void *addr, size_t length, int fd)
 {
     size_t align_mask = ~(qemu_real_host_page_size() - 1);
 
+    /**
+     * There are no strict reqs as per the length of mapping
+     * to be synced. Still the length needs to follow the address
+     * alignment changes. Additionally - round the size to the multiple
+     * of PAGE_SIZE
+     */
     length += ((uintptr_t)addr & (qemu_real_host_page_size() - 1));
     length = (length + ~align_mask) & align_mask;
 
@@ -733,8 +867,10 @@ static bool qemu_close_all_open_fd_proc(const int *skip, unsigned int nskip)
 
     dir = opendir("/proc/self/fd");
     if (!dir) {
+        /* If /proc is not mounted, there is nothing that can be done. */
         return false;
     }
+    /* Avoid closing the directory. */
     dfd = dirfd(dir);
 
     for (de = readdir(dir); de; de = readdir(dir)) {
@@ -750,9 +886,11 @@ static bool qemu_close_all_open_fd_proc(const int *skip, unsigned int nskip)
 
         for (unsigned int i = skip_start; i < skip_end; i++) {
             if (fd < skip[i]) {
+                /* We are below the next skipped fd, break */
                 break;
             } else if (fd == skip[i]) {
                 close_fd = false;
+                /* Restrict the range as we found fds matching start/end */
                 if (i == skip_start) {
                     skip_start++;
                 } else if (i == skip_end) {
@@ -782,17 +920,20 @@ static bool qemu_close_all_open_fd_close_range(const int *skip,
     int ret;
 
     do {
+        /* Find the start boundary of the range to close */
         while (cur_skip < nskip && first == skip[cur_skip]) {
             cur_skip++;
             first++;
         }
 
+        /* Find the upper boundary of the range to close */
         last = max_fd;
         if (cur_skip < nskip) {
             last = skip[cur_skip] - 1;
             last = MIN(last, max_fd);
         }
 
+        /* With the adjustments to the range, we might be done. */
         if (first > last) {
             break;
         }
@@ -816,6 +957,7 @@ static void qemu_close_all_open_fd_fallback(const int *skip, unsigned int nskip,
 {
     unsigned int cur_skip = 0;
 
+    /* Fallback */
     for (int i = 0; i < open_max; i++) {
         if (cur_skip < nskip && i == skip[cur_skip]) {
             cur_skip++;
@@ -825,6 +967,9 @@ static void qemu_close_all_open_fd_fallback(const int *skip, unsigned int nskip,
     }
 }
 
+/*
+ * Close all open file descriptors.
+ */
 void qemu_close_all_open_fd(const int *skip, unsigned int nskip)
 {
     int open_max = sysconf(_SC_OPEN_MAX);
@@ -840,16 +985,56 @@ void qemu_close_all_open_fd(const int *skip, unsigned int nskip)
 int qemu_shm_alloc(size_t size, Error **errp)
 {
 #ifdef __ANDROID__
-    if (errp) {
-        error_setg_errno(errp, ENOSYS,
-                         "POSIX shared memory is not supported on Android in this build");
-    }
+    error_setg_errno(errp, ENOSYS, "POSIX shared memory unavailable");
     return -1;
 #else
-    if (errp) {
-        error_setg_errno(errp, ENOSYS, "qemu_shm_alloc stub reached");
+    g_autoptr(GString) shm_name = g_string_new(NULL);
+    int fd, oflag, cur_sequence;
+    static int sequence;
+    mode_t mode;
+
+    cur_sequence = qatomic_fetch_inc(&sequence);
+
+    /*
+     * Let's use `mode = 0` because we don't want other processes to open our
+     * memory unless we share the file descriptor with them.
+     */
+    mode = 0;
+    oflag = O_RDWR | O_CREAT | O_EXCL;
+
+    /*
+     * Some operating systems allow creating anonymous POSIX shared memory
+     * objects (e.g. FreeBSD provides the SHM_ANON constant), but this is not
+     * defined by POSIX, so let's create a unique name.
+     *
+     * From Linux's shm_open(3) man-page:
+     *   For  portable  use,  a shared  memory  object should be identified
+     *   by a name of the form /somename;"
+     */
+    g_string_printf(shm_name, "/qemu-" FMT_pid "-shm-%d", getpid(),
+                    cur_sequence);
+
+    fd = shm_open(shm_name->str, oflag, mode);
+    if (fd < 0) {
+        error_setg_errno(errp, errno,
+                         "failed to create POSIX shared memory");
+        return -1;
     }
-    return -1;
+
+    /*
+     * We have the file descriptor, so we no longer need to expose the
+     * POSIX shared memory object. However it will remain allocated as long as
+     * there are file descriptors pointing to it.
+     */
+    shm_unlink(shm_name->str);
+
+    if (ftruncate(fd, size) == -1) {
+        error_setg_errno(errp, errno,
+                         "failed to resize POSIX shared memory to %zu", size);
+        close(fd);
+        return -1;
+    }
+
+    return fd;
 #endif
 }
-

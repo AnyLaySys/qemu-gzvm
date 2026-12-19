@@ -24,13 +24,16 @@ struct JSONWriter {
     GByteArray *container_is_array;
 };
 
+/* Should cover most QMP responses without reallocation */
+#define JSON_WRITER_INITIAL_SIZE  4096
+
 JSONWriter *json_writer_new(bool pretty)
 {
     JSONWriter *writer = g_new(JSONWriter, 1);
 
     writer->pretty = pretty;
     writer->need_comma = false;
-    writer->contents = g_string_new(NULL);
+    writer->contents = g_string_sized_new(JSON_WRITER_INITIAL_SIZE);
     writer->container_is_array = g_byte_array_new();
     return writer;
 }
@@ -139,6 +142,7 @@ static void quoted_str(JSONWriter *writer, const char *str)
                 cp = 0xFFFD; /* replacement character */
             }
             if (cp > 0xFFFF) {
+                /* beyond BMP; need a surrogate pair */
                 g_string_append_printf(writer->contents, "\\u%04X\\u%04X",
                                        0xD800 + ((cp - 0x10000) >> 10),
                                        0xDC00 + ((cp - 0x10000) & 0x3FF));
@@ -227,6 +231,15 @@ void json_writer_double(JSONWriter *writer, const char *name, double val)
 {
     maybe_comma_name(writer, name);
 
+    /*
+     * FIXME: g_string_append_printf() is locale dependent; but JSON
+     * requires numbers to be formatted as if in the C locale.
+     * Dependence on C locale is a pervasive issue in QEMU.
+     */
+    /*
+     * FIXME: This risks printing Inf or NaN, which are not valid
+     * JSON values.
+     */
     g_string_append_printf(writer->contents, "%.17g", val);
 }
 

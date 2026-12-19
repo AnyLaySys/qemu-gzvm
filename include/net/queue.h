@@ -33,6 +33,11 @@ typedef void (NetPacketSent) (NetClientState *sender, ssize_t ret);
 #define QEMU_NET_PACKET_FLAG_NONE  0
 #define QEMU_NET_PACKET_FLAG_RAW  (1<<0)
 
+/* Returns:
+ *   >0 - success
+ *    0 - queue packet for future redelivery
+ *   <0 - failure (discard packet)
+ */
 typedef ssize_t (NetQueueDeliverFunc)(NetClientState *sender,
                                       unsigned flags,
                                       const struct iovec *iov,

@@ -28,6 +28,7 @@
 
 #include "block/block_int.h"
 
+/* Base structure for argument packing structures */
 typedef struct BdrvPollCo {
     AioContext *ctx;
     bool in_progress;

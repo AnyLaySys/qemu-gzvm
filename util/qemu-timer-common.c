@@ -21,10 +21,11 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
 
+/***********************************************************/
+/* real time host monotonic timer */
 
 int64_t clock_start;
 

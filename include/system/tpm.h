@@ -9,15 +9,13 @@
  * This work is licensed under the terms of the GNU GPL, version 2 or later.
  * See the COPYING file in the top-level directory.
  */
-
 #ifndef QEMU_TPM_H
 #define QEMU_TPM_H
 
+#include "qapi/qapi-types-tpm.h"
 #include "qom/object.h"
 
 #ifdef CONFIG_TPM
-
-#include "qapi/qapi-types-tpm.h"
 
 int tpm_config_parse(QemuOptsList *opts_list, const char *optstr);
 int tpm_init(void);
@@ -44,6 +42,7 @@ struct TPMIfClass {
     enum TpmModel model;
     void (*request_completed)(TPMIf *obj, int ret);
     enum TPMVersion (*get_version)(TPMIf *obj);
+    bool ppi_enabled;
 };
 
 #define TYPE_TPM_TIS_ISA            "tpm-tis"
@@ -63,6 +62,7 @@ struct TPMIfClass {
 #define TPM_IS_TIS_I2C(chr)                      \
     object_dynamic_cast(OBJECT(chr), TYPE_TPM_TIS_I2C)
 
+/* returns NULL unless there is exactly one TPM device */
 static inline TPMIf *tpm_find(void)
 {
     Object *obj = object_resolve_path_type("", TYPE_TPM_IF, NULL);
@@ -79,11 +79,20 @@ static inline TPMVersion tpm_get_version(TPMIf *ti)
     return TPM_IF_GET_CLASS(ti)->get_version(ti);
 }
 
+static inline bool tpm_ppi_enabled(TPMIf *ti)
+{
+    if (!ti) {
+        return false;
+    }
+    return TPM_IF_GET_CLASS(ti)->ppi_enabled;
+}
+
 #else /* CONFIG_TPM */
 
 #define tpm_init()  (0)
 #define tpm_cleanup()
 
+/* needed for an alignment check in non-tpm code */
 static inline Object *TPM_IS_CRB(Object *obj)
 {
      return NULL;

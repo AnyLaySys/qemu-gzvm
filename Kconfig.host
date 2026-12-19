@@ -14,6 +14,9 @@ config GNUTLS
 config OPENGL
     bool
 
+config X11
+    bool
+
 config PIXMAN
     bool
 
@@ -43,8 +46,17 @@ config VIRTFS
 
 config MULTIPROCESS_ALLOWED
     bool
+    imply MULTIPROCESS
 
 config FUZZ
+    bool
+    select SPARSE_MEM
+
+config VFIO_USER_SERVER_ALLOWED
+    bool
+    imply VFIO_USER_SERVER
+
+config HV_BALLOON_POSSIBLE
     bool
 
 config HAVE_RUST

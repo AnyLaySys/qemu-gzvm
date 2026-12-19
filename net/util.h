@@ -26,6 +26,9 @@
 #define QEMU_NET_UTIL_H
 
 
+/*
+ * Structure of an internet header, naked of options.
+ */
 struct ip {
 #if HOST_BIG_ENDIAN
     uint8_t ip_v:4,         /* version */
@@ -67,14 +70,31 @@ static inline bool in6_equal_net(const struct in6_addr *a,
 #define TCPS_LISTEN             1       /* listening for connection */
 #define TCPS_SYN_SENT           2       /* active, have sent syn */
 #define TCPS_SYN_RECEIVED       3       /* have send and received syn */
+/* states < TCPS_ESTABLISHED are those where connections not established */
 #define TCPS_ESTABLISHED        4       /* established */
 #define TCPS_CLOSE_WAIT         5       /* rcvd fin, waiting for close */
+/* states > TCPS_CLOSE_WAIT are those where user has closed */
 #define TCPS_FIN_WAIT_1         6       /* have closed, sent fin */
 #define TCPS_CLOSING            7       /* closed xchd FIN; await FIN ACK */
 #define TCPS_LAST_ACK           8       /* had fin and close; await FIN ACK */
+/* states > TCPS_CLOSE_WAIT && < TCPS_FIN_WAIT_2 await ACK of FIN */
 #define TCPS_FIN_WAIT_2         9       /* have closed, fin is acked */
 #define TCPS_TIME_WAIT          10      /* in 2*msl quiet wait after close */
 
 int net_parse_macaddr(uint8_t *macaddr, const char *p);
+
+/*
+ * Close all @fds and free @fds itself
+ */
+void net_free_fds(int *fds, int nfds);
+
+/*
+ * Parse @fds_param, where monitor fds are separated by a colon.
+ * @nfds must be non-NULL. If *@nfds is zero - set it accordingly.
+ * If *@nfds is non-zero - check that we have exactly *@nfds fds
+ * and fail otherwise.
+ */
+int net_parse_fds(const char *fds_param, int **fds, int expected_nfds,
+                  Error **errp);
 
 #endif /* QEMU_NET_UTIL_H */

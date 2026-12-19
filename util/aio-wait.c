@@ -24,16 +24,30 @@
 
 #include "qemu/osdep.h"
 #include "qemu/main-loop.h"
-#include "block/aio-wait.h"
+#include "qemu/aio-wait.h"
 
 AioWait global_aio_wait;
 
 static void dummy_bh_cb(void *opaque)
 {
+    /* The point is to make AIO_WAIT_WHILE()'s aio_poll() return */
 }
 
 void aio_wait_kick(void)
 {
+    /*
+     * Paired with smp_mb in AIO_WAIT_WHILE. Here we have:
+     * write(condition);
+     * aio_wait_kick() {
+     *      smp_mb();
+     *      read(num_waiters);
+     * }
+     *
+     * And in AIO_WAIT_WHILE:
+     * write(num_waiters);
+     * smp_mb();
+     * read(condition);
+     */
     smp_mb();
 
     if (qatomic_read(&global_aio_wait.num_waiters)) {
@@ -47,6 +61,7 @@ typedef struct {
     void *opaque;
 } AioWaitBHData;
 
+/* Context: BH in IOThread */
 static void aio_wait_bh(void *opaque)
 {
     AioWaitBHData *data = opaque;

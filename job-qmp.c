@@ -29,6 +29,9 @@
 #include "qapi/error.h"
 #include "trace/trace-root.h"
 
+/*
+ * Get a job using its ID. Called with job_mutex held.
+ */
 static Job *find_job_locked(const char *id, Error **errp)
 {
     Job *job;
@@ -135,6 +138,7 @@ void qmp_job_dismiss(const char *id, Error **errp)
     job_dismiss_locked(&job, errp);
 }
 
+/* Called with job_mutex held. */
 static JobInfo *job_query_single_locked(Job *job, Error **errp)
 {
     JobInfo *info;

@@ -29,6 +29,10 @@ static void timestamp_put(QDict *qdict)
     qdict_put(qdict, "timestamp", ts);
 }
 
+/*
+ * Build a QDict, then fill event name and time stamp, caller should free the
+ * QDict after usage.
+ */
 QDict *qmp_event_build_dict(const char *event_name)
 {
     QDict *dict = qdict_new();

@@ -11,6 +11,7 @@
 #include "qemu/osdep.h"
 #include <stdio.h>
 #include "qemu/error-report.h"
+#include "qapi/error.h"
 #include "cpu.h"
 #include "internals.h"
 #include "gzvm_arm.h"
@@ -35,42 +36,42 @@
 #define GZVM_REGS_PSTATE    (33 * 8)
 
 #define GZVM_ID_REG_LIST(X) \
-    X(ID_PFR0_EL1,      3, 0, 0, 1, 0, isar.id_pfr0) \
-    X(ID_PFR1_EL1,      3, 0, 0, 1, 1, isar.id_pfr1) \
-    X(ID_DFR0_EL1,      3, 0, 0, 1, 2, isar.id_dfr0) \
-    X(ID_MMFR0_EL1,     3, 0, 0, 1, 4, isar.id_mmfr0) \
-    X(ID_MMFR1_EL1,     3, 0, 0, 1, 5, isar.id_mmfr1) \
-    X(ID_MMFR2_EL1,     3, 0, 0, 1, 6, isar.id_mmfr2) \
-    X(ID_MMFR3_EL1,     3, 0, 0, 1, 7, isar.id_mmfr3) \
-    X(ID_ISAR0_EL1,     3, 0, 0, 2, 0, isar.id_isar0) \
-    X(ID_ISAR1_EL1,     3, 0, 0, 2, 1, isar.id_isar1) \
-    X(ID_ISAR2_EL1,     3, 0, 0, 2, 2, isar.id_isar2) \
-    X(ID_ISAR3_EL1,     3, 0, 0, 2, 3, isar.id_isar3) \
-    X(ID_ISAR4_EL1,     3, 0, 0, 2, 4, isar.id_isar4) \
-    X(ID_ISAR5_EL1,     3, 0, 0, 2, 5, isar.id_isar5) \
-    X(ID_MMFR4_EL1,     3, 0, 0, 2, 6, isar.id_mmfr4) \
-    X(ID_ISAR6_EL1,     3, 0, 0, 2, 7, isar.id_isar6) \
-    X(MVFR0_EL1,        3, 0, 0, 3, 0, isar.mvfr0) \
-    X(MVFR1_EL1,        3, 0, 0, 3, 1, isar.mvfr1) \
-    X(MVFR2_EL1,        3, 0, 0, 3, 2, isar.mvfr2) \
-    X(ID_PFR2_EL1,      3, 0, 0, 3, 4, isar.id_pfr2) \
-    X(ID_DFR1_EL1,      3, 0, 0, 3, 5, isar.id_dfr1) \
-    X(ID_MMFR5_EL1,     3, 0, 0, 3, 6, isar.id_mmfr5) \
-    X(ID_AA64PFR0_EL1,  3, 0, 0, 4, 0, isar.id_aa64pfr0) \
-    X(ID_AA64PFR1_EL1,  3, 0, 0, 4, 1, isar.id_aa64pfr1) \
-    X(ID_AA64ZFR0_EL1,  3, 0, 0, 4, 4, isar.id_aa64zfr0) \
-    X(ID_AA64SMFR0_EL1, 3, 0, 0, 4, 5, isar.id_aa64smfr0) \
-    X(ID_AA64DFR0_EL1,  3, 0, 0, 5, 0, isar.id_aa64dfr0) \
-    X(ID_AA64DFR1_EL1,  3, 0, 0, 5, 1, isar.id_aa64dfr1) \
-    X(ID_AA64AFR0_EL1,  3, 0, 0, 5, 4, id_aa64afr0) \
-    X(ID_AA64AFR1_EL1,  3, 0, 0, 5, 5, id_aa64afr1) \
-    X(ID_AA64ISAR0_EL1, 3, 0, 0, 6, 0, isar.id_aa64isar0) \
-    X(ID_AA64ISAR1_EL1, 3, 0, 0, 6, 1, isar.id_aa64isar1) \
-    X(ID_AA64ISAR2_EL1, 3, 0, 0, 6, 2, isar.id_aa64isar2) \
-    X(ID_AA64MMFR0_EL1, 3, 0, 0, 7, 0, isar.id_aa64mmfr0) \
-    X(ID_AA64MMFR1_EL1, 3, 0, 0, 7, 1, isar.id_aa64mmfr1) \
-    X(ID_AA64MMFR2_EL1, 3, 0, 0, 7, 2, isar.id_aa64mmfr2) \
-    X(ID_AA64MMFR3_EL1, 3, 0, 0, 7, 3, isar.id_aa64mmfr3) \
+    X(ID_PFR0_EL1,      3, 0, 0, 1, 0, isar.idregs[ID_PFR0_EL1_IDX]) \
+    X(ID_PFR1_EL1,      3, 0, 0, 1, 1, isar.idregs[ID_PFR1_EL1_IDX]) \
+    X(ID_DFR0_EL1,      3, 0, 0, 1, 2, isar.idregs[ID_DFR0_EL1_IDX]) \
+    X(ID_MMFR0_EL1,     3, 0, 0, 1, 4, isar.idregs[ID_MMFR0_EL1_IDX]) \
+    X(ID_MMFR1_EL1,     3, 0, 0, 1, 5, isar.idregs[ID_MMFR1_EL1_IDX]) \
+    X(ID_MMFR2_EL1,     3, 0, 0, 1, 6, isar.idregs[ID_MMFR2_EL1_IDX]) \
+    X(ID_MMFR3_EL1,     3, 0, 0, 1, 7, isar.idregs[ID_MMFR3_EL1_IDX]) \
+    X(ID_ISAR0_EL1,     3, 0, 0, 2, 0, isar.idregs[ID_ISAR0_EL1_IDX]) \
+    X(ID_ISAR1_EL1,     3, 0, 0, 2, 1, isar.idregs[ID_ISAR1_EL1_IDX]) \
+    X(ID_ISAR2_EL1,     3, 0, 0, 2, 2, isar.idregs[ID_ISAR2_EL1_IDX]) \
+    X(ID_ISAR3_EL1,     3, 0, 0, 2, 3, isar.idregs[ID_ISAR3_EL1_IDX]) \
+    X(ID_ISAR4_EL1,     3, 0, 0, 2, 4, isar.idregs[ID_ISAR4_EL1_IDX]) \
+    X(ID_ISAR5_EL1,     3, 0, 0, 2, 5, isar.idregs[ID_ISAR5_EL1_IDX]) \
+    X(ID_MMFR4_EL1,     3, 0, 0, 2, 6, isar.idregs[ID_MMFR4_EL1_IDX]) \
+    X(ID_ISAR6_EL1,     3, 0, 0, 2, 7, isar.idregs[ID_ISAR6_EL1_IDX]) \
+    X(MVFR0_EL1,        3, 0, 0, 3, 0, isar.idregs[MVFR0_EL1_IDX]) \
+    X(MVFR1_EL1,        3, 0, 0, 3, 1, isar.idregs[MVFR1_EL1_IDX]) \
+    X(MVFR2_EL1,        3, 0, 0, 3, 2, isar.idregs[MVFR2_EL1_IDX]) \
+    X(ID_PFR2_EL1,      3, 0, 0, 3, 4, isar.idregs[ID_PFR2_EL1_IDX]) \
+    X(ID_DFR1_EL1,      3, 0, 0, 3, 5, isar.idregs[ID_DFR1_EL1_IDX]) \
+    X(ID_MMFR5_EL1,     3, 0, 0, 3, 6, isar.idregs[ID_MMFR5_EL1_IDX]) \
+    X(ID_AA64PFR0_EL1,  3, 0, 0, 4, 0, isar.idregs[ID_AA64PFR0_EL1_IDX]) \
+    X(ID_AA64PFR1_EL1,  3, 0, 0, 4, 1, isar.idregs[ID_AA64PFR1_EL1_IDX]) \
+    X(ID_AA64ZFR0_EL1,  3, 0, 0, 4, 4, isar.idregs[ID_AA64ZFR0_EL1_IDX]) \
+    X(ID_AA64SMFR0_EL1, 3, 0, 0, 4, 5, isar.idregs[ID_AA64SMFR0_EL1_IDX]) \
+    X(ID_AA64DFR0_EL1,  3, 0, 0, 5, 0, isar.idregs[ID_AA64DFR0_EL1_IDX]) \
+    X(ID_AA64DFR1_EL1,  3, 0, 0, 5, 1, isar.idregs[ID_AA64DFR1_EL1_IDX]) \
+    X(ID_AA64AFR0_EL1,  3, 0, 0, 5, 4, isar.idregs[ID_AA64AFR0_EL1_IDX]) \
+    X(ID_AA64AFR1_EL1,  3, 0, 0, 5, 5, isar.idregs[ID_AA64AFR1_EL1_IDX]) \
+    X(ID_AA64ISAR0_EL1, 3, 0, 0, 6, 0, isar.idregs[ID_AA64ISAR0_EL1_IDX]) \
+    X(ID_AA64ISAR1_EL1, 3, 0, 0, 6, 1, isar.idregs[ID_AA64ISAR1_EL1_IDX]) \
+    X(ID_AA64ISAR2_EL1, 3, 0, 0, 6, 2, isar.idregs[ID_AA64ISAR2_EL1_IDX]) \
+    X(ID_AA64MMFR0_EL1, 3, 0, 0, 7, 0, isar.idregs[ID_AA64MMFR0_EL1_IDX]) \
+    X(ID_AA64MMFR1_EL1, 3, 0, 0, 7, 1, isar.idregs[ID_AA64MMFR1_EL1_IDX]) \
+    X(ID_AA64MMFR2_EL1, 3, 0, 0, 7, 2, isar.idregs[ID_AA64MMFR2_EL1_IDX]) \
+    X(ID_AA64MMFR3_EL1, 3, 0, 0, 7, 3, isar.idregs[ID_AA64MMFR3_EL1_IDX]) \
     X(CTR_EL0,          3, 3, 0, 0, 1, ctr)
 
 static int gzvm_set_one_reg(CPUState *cs, uint64_t id, void *source)
@@ -205,37 +206,6 @@ int gzvm_arch_put_registers(CPUState *cs, int level)
     ARMCPU *cpu = ARM_CPU(cs);
     CPUARMState *env = &cpu->env;
 
-    /*
-     * The GZ hypervisor creates every secondary vCPU in the PSCI powered-off
-     * state and owns its entry state: PC and x0 are latched by the hypervisor
-     * when the guest issues PSCI CPU_ON.  Programming any register other than
-     * PSTATE from here writes into a powered-off vCPU, which the hypervisor
-     * rejects, and the ID registers are equally off limits.  The
-     * hypervisor-side power state then stops matching what PSCI expects and
-     * the later CPU_ON fails, so the guest can only ever bring up CPU 0.
-     *
-     * Secondaries therefore get PSTATE and nothing else; the rest is the
-     * hypervisor's to set at CPU_ON time.  This matches crosvm and the
-     * GenieZone reference accelerator.
-     *
-     * Pushing the ID registers to the secondaries as well was tried and GZ
-     * rejects it: every secondary returns EINVAL from the first
-     * GZVM_SET_ONE_REG of the set ("failed to set CPU ID register
-     * ID_AA64PFR0_EL1: Invalid argument", once per vCPU per sync point).  So
-     * the guest necessarily sees vCPU 0's ID registers -- ours -- and the
-     * secondaries' -- GZ's.  On this host that shows up in the guest as
-     *
-     *   CPU features: SANITY CHECK: Unexpected variation in SYS_MPAMIDR_EL1.
-     *                 Boot CPU: 0x240000010006003f, CPU1: 0x0000000000000000
-     *
-     * i.e. the boot CPU sees the hardware MPAMIDR_EL1 and the secondaries see
-     * zero, which taints the guest with TAINT_CPU_OUT_OF_SPEC.  MPAM is a
-     * partitioning/QoS feature, so the guest just disables it and carries on;
-     * it is not worth chasing.  SYS_CTR_EL0 -- the one that would matter, since
-     * cache_line_size() and all DMA cache maintenance derive from it -- is
-     * uniform on this SoC (0x49444c004, 64-byte lines everywhere), and the host
-     * kernel confirms it by never setting TAINT_CPU_OUT_OF_SPEC itself.
-     */
     if (cs != first_cpu) {
         val = PSTATE_DAIF | PSTATE_MODE_EL1h;
         return gzvm_set_one_reg_err(cs, GZVM_CORE_REG(GZVM_REGS_PSTATE),
@@ -261,6 +231,10 @@ int gzvm_arch_put_registers(CPUState *cs, int level)
     val = env->xregs[0];
     ret = gzvm_set_one_reg_err(cs, GZVM_CORE_REG(GZVM_REGS_X(0)),
                                &val, "x0");
+    if (!ret && !level) {
+        gz_report("vCPU %d reset PC=0x%" PRIx64 " X0=0x%" PRIx64,
+                  cs->cpu_index, env->pc, val);
+    }
     if (ret) {
         return ret;
     }
@@ -371,8 +345,8 @@ static uint64_t gzvm_arm_host_features_from_idregs(ARMISARegisters *isar)
                         BIT(ARM_FEATURE_V7) |
                         BIT(ARM_FEATURE_V7VE) |
                         BIT(ARM_FEATURE_GENERIC_TIMER);
-    uint64_t pfr0 = isar->id_aa64pfr0;
-    uint64_t dfr0 = isar->id_aa64dfr0;
+    uint64_t pfr0 = isar->idregs[ID_AA64PFR0_EL1_IDX];
+    uint64_t dfr0 = isar->idregs[ID_AA64DFR0_EL1_IDX];
 
     if (FIELD_EX64(pfr0, ID_AA64PFR0, ADVSIMD) != 0xf) {
         features |= BIT(ARM_FEATURE_NEON);
@@ -422,52 +396,26 @@ static bool gzvm_probe_host_cpu_features(ARMCPU *cpu)
 
     sigaction(SIGILL, &old, NULL);
 
-    if (!read || !isar->id_aa64pfr0) {
+    if (!read || !isar->idregs[ID_AA64PFR0_EL1_IDX]) {
         return false;
     }
 
     if (gzvm_read_host_sysreg("MIDR_EL1", &value)) {
-        cpu->midr = value;
+        cpu->isar.idregs[MIDR_EL1_IDX] = value;
     } else {
-        cpu->midr = gzvm_arm_read_midr();
+        cpu->isar.idregs[MIDR_EL1_IDX] = gzvm_arm_read_midr();
     }
     if (gzvm_read_host_sysreg("REVIDR_EL1", &value)) {
-        cpu->revidr = value;
+        cpu->isar.idregs[REVIDR_EL1_IDX] = value;
     }
 
     return true;
 }
 
-/*
- * Probe the host ID registers exactly once and hand the same answer to every
- * vCPU.
- *
- * gzvm_arm_set_cpu_features_from_host() runs from aarch64_host_initfn(), i.e.
- * once per ARMCPU object, so at -smp 8 the probe used to run eight times.  Most
- * of the registers in GZVM_ID_REG_LIST() are not exported through
- * /sys/devices/system/cpu/cpu0/regs/identification/, so gzvm_read_host_sysreg()
- * misses and GZVM_READ_SYSREG() falls back to executing a real MRS -- on
- * whichever physical core the main thread happens to be scheduled on at that
- * moment.
- *
- * On a big.LITTLE host that is not reproducible.  MT6991 is 4x Cortex-A720
- * (MIDR 0x410fd811) + 3x Cortex-X4 (0x410fd821) + 1x Cortex-X925 (0x410fd851),
- * so consecutive probes can land on three different microarchitectures and
- * return three different feature sets, while MIDR_EL1 always comes from sysfs
- * and is therefore always cpu0's.  The CPU model QEMU builds was thus a mix of
- * one cluster's MIDR and another cluster's ID registers, and it differed
- * between vCPUs of the same VM.
- *
- * Pin the probing thread to a single CPU for the duration and cache the result:
- * the model is now self-consistent and identical for all vCPUs regardless of
- * host scheduling.  Failing to set affinity is not fatal -- we just lose the
- * determinism, exactly as before.
- */
 static bool gzvm_arm_read_host_cpu_features(ARMCPU *cpu)
 {
     static ARMISARegisters cached_isar;
-    static uint64_t cached_afr0, cached_afr1, cached_ctr;
-    static uint64_t cached_midr_val, cached_revidr_val;
+    static uint64_t cached_ctr;
     static bool cached, cached_ok;
 
     if (!cached) {
@@ -499,21 +447,13 @@ static bool gzvm_arm_read_host_cpu_features(ARMCPU *cpu)
 #endif
 
         cached_isar = cpu->isar;
-        cached_afr0 = cpu->id_aa64afr0;
-        cached_afr1 = cpu->id_aa64afr1;
         cached_ctr = cpu->ctr;
-        cached_midr_val = cpu->midr;
-        cached_revidr_val = cpu->revidr;
         cached = true;
         return cached_ok;
     }
 
     cpu->isar = cached_isar;
-    cpu->id_aa64afr0 = cached_afr0;
-    cpu->id_aa64afr1 = cached_afr1;
     cpu->ctr = cached_ctr;
-    cpu->midr = cached_midr_val;
-    cpu->revidr = cached_revidr_val;
 
     return cached_ok;
 }
@@ -531,26 +471,26 @@ static void gzvm_override_ipa_size(ARMISARegisters *isar)
         gzvm_parange = 2;
     }
 
-    cur_parange = FIELD_EX64(isar->id_aa64mmfr0, ID_AA64MMFR0, PARANGE);
+    cur_parange = FIELD_EX64(isar->idregs[ID_AA64MMFR0_EL1_IDX], ID_AA64MMFR0, PARANGE);
     if (gzvm_parange > cur_parange) {
-        isar->id_aa64mmfr0 = FIELD_DP64(isar->id_aa64mmfr0, ID_AA64MMFR0,
+        isar->idregs[ID_AA64MMFR0_EL1_IDX] = FIELD_DP64(isar->idregs[ID_AA64MMFR0_EL1_IDX], ID_AA64MMFR0,
                                         PARANGE, gzvm_parange);
     }
 }
 
 static void gzvm_mask_sve_sme(ARMISARegisters *isar)
 {
-    isar->id_aa64pfr0 = FIELD_DP64(isar->id_aa64pfr0, ID_AA64PFR0, SVE, 0);
-    isar->id_aa64pfr1 = FIELD_DP64(isar->id_aa64pfr1, ID_AA64PFR1, SME, 0);
-    isar->id_aa64pfr1 = FIELD_DP64(isar->id_aa64pfr1, ID_AA64PFR1, NMI, 0);
-    isar->id_aa64smfr0 = 0;
-    isar->id_aa64zfr0 = 0;
+    isar->idregs[ID_AA64PFR0_EL1_IDX] = FIELD_DP64(isar->idregs[ID_AA64PFR0_EL1_IDX], ID_AA64PFR0, SVE, 0);
+    isar->idregs[ID_AA64PFR1_EL1_IDX] = FIELD_DP64(isar->idregs[ID_AA64PFR1_EL1_IDX], ID_AA64PFR1, SME, 0);
+    isar->idregs[ID_AA64PFR1_EL1_IDX] = FIELD_DP64(isar->idregs[ID_AA64PFR1_EL1_IDX], ID_AA64PFR1, NMI, 0);
+    isar->idregs[ID_AA64SMFR0_EL1_IDX] = 0;
+    isar->idregs[ID_AA64ZFR0_EL1_IDX] = 0;
 }
 
 static void gzvm_mask_pmu(ARMISARegisters *isar, CPUARMState *env,
                           ARMCPU *cpu)
 {
-    isar->id_aa64dfr0 = FIELD_DP64(isar->id_aa64dfr0, ID_AA64DFR0, PMUVER, 0);
+    isar->idregs[ID_AA64DFR0_EL1_IDX] = FIELD_DP64(isar->idregs[ID_AA64DFR0_EL1_IDX], ID_AA64DFR0, PMUVER, 0);
     env->features &= ~BIT(ARM_FEATURE_PMU);
     cpu->has_pmu = false;
 }
@@ -561,7 +501,7 @@ void gzvm_arm_set_cpu_features_from_host(ARMCPU *cpu)
     CPUARMState *env = &cpu->env;
 
     if (!gzvm_arm_read_host_cpu_features(cpu)) {
-        cpu->host_cpu_probe_failed = true;
+        error_setg(&cpu->host_cpu_probe_err, "GZVM host CPU probe failed");
         return;
     }
 

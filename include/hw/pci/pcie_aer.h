@@ -23,7 +23,9 @@
 
 #include "hw/pci/pci_regs.h"
 
+/* definitions which PCIExpressDevice uses */
 
+/* error */
 typedef struct PCIEAERErr {
     uint32_t status;    /* error status bits */
     uint16_t source_id; /* bdf */
@@ -38,18 +40,38 @@ typedef struct PCIEAERErr {
     uint32_t prefix[4]; /* TLP header prefix */
 } PCIEAERErr;
 
+/* AER log */
 typedef struct PCIEAERLog {
+    /* This structure is saved/loaded.
+       So explicitly size them instead of unsigned int */
 
+    /* the number of currently recorded log in log member */
     uint16_t log_num;
 
+    /*
+     * The maximum number of the log. Errors can be logged up to this.
+     *
+     * This is configurable property.
+     * The specified value will be clipped down to PCIE_AER_LOG_MAX_LIMIT
+     * to avoid unreasonable memory usage.
+     * I bet that 128 log size would be big enough, otherwise too many errors
+     * for system to function normally. But could consecutive errors occur?
+     */
 #define PCIE_AER_LOG_MAX_DEFAULT        8
 #define PCIE_AER_LOG_MAX_LIMIT          128
     uint16_t log_max;
 
+    /* Error log. log_max-sized array */
     PCIEAERErr *log;
 } PCIEAERLog;
 
+/* aer error message: error signaling message has only error severity and
+   source id. See 2.2.8.3 error signaling messages */
 typedef struct PCIEAERMsg {
+    /*
+     * PCI_ERR_ROOT_CMD_{COR, NONFATAL, FATAL}_EN
+     * = PCI_EXP_DEVCTL_{CERE, NFERE, FERE}
+     */
     uint32_t severity;
 
     uint16_t source_id; /* bdf */
@@ -70,6 +92,7 @@ void pcie_aer_exit(PCIDevice *dev);
 void pcie_aer_write_config(PCIDevice *dev,
                            uint32_t addr, uint32_t val, int len);
 
+/* aer root port */
 void pcie_aer_root_set_vector(PCIDevice *dev, unsigned int vector);
 void pcie_aer_root_init(PCIDevice *dev);
 void pcie_aer_root_reset(PCIDevice *dev);

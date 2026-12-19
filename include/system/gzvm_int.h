@@ -12,9 +12,9 @@
 #include "qemu/typedefs.h"
 #include "qemu/thread.h"
 #include "qemu/queue.h"
-#include "system/accel-ops.h"
+#include "accel/accel-ops.h"
 #include "system/gzvm_report.h"
-#include "exec/memory.h"
+#include "system/memory.h"
 #include "linux-headers/linux/gzvm.h"
 
 typedef struct GZVMMemoryUpdate {

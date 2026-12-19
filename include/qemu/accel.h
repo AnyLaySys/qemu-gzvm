@@ -20,33 +20,14 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-
 #ifndef QEMU_ACCEL_H
 #define QEMU_ACCEL_H
 
 #include "qom/object.h"
 #include "exec/hwaddr.h"
 
-struct AccelState {
-    Object parent_obj;
-};
-
-typedef struct AccelClass {
-    ObjectClass parent_class;
-
-    const char *name;
-    int (*init_machine)(MachineState *ms);
-#ifndef CONFIG_USER_ONLY
-    void (*setup_post)(MachineState *ms, AccelState *accel);
-    bool (*has_memory)(MachineState *ms, AddressSpace *as,
-                       hwaddr start_addr, hwaddr size);
-#endif
-    bool (*cpu_common_realize)(CPUState *cpu, Error **errp);
-    void (*cpu_common_unrealize)(CPUState *cpu);
-
-    bool *allowed;
-    GPtrArray *compat_props;
-} AccelClass;
+typedef struct AccelState AccelState;
+typedef struct AccelClass AccelClass;
 
 #define TYPE_ACCEL "accel"
 
@@ -66,16 +47,43 @@ const char *current_accel_name(void);
 
 void accel_init_interfaces(AccelClass *ac);
 
-#ifndef CONFIG_USER_ONLY
 int accel_init_machine(AccelState *accel, MachineState *ms);
 
+/* Called just before os_setup_post (ie just before drop OS privs) */
 void accel_setup_post(MachineState *ms);
-#endif /* !CONFIG_USER_ONLY */
 
+void accel_pre_resume(MachineState *ms, bool step_pending);
+
+/**
+ * accel_cpu_instance_init:
+ * @cpu: The CPU that needs to do accel-specific object initializations.
+ */
 void accel_cpu_instance_init(CPUState *cpu);
 
+/**
+ * accel_cpu_common_realize:
+ * @cpu: The CPU that needs to call accel-specific cpu realization.
+ * @errp: currently unused.
+ */
 bool accel_cpu_common_realize(CPUState *cpu, Error **errp);
 
+/**
+ * accel_cpu_common_unrealize:
+ * @cpu: The CPU that needs to call accel-specific cpu unrealization.
+ */
 void accel_cpu_common_unrealize(CPUState *cpu);
+
+/**
+ * struct AccelGdbConfig - gdbstub configuration for an accelerator.
+ *
+ * @sstep_flags: Set SSTEP_* flags that accelerator supports for guest debug.
+ * @can_reverse: Whether reverse mode is supported.
+ */
+typedef struct AccelGdbConfig {
+    unsigned sstep_flags;
+    bool can_reverse;
+} AccelGdbConfig;
+
+bool accel_supports_guest_debug(AccelState *accel);
 
 #endif /* QEMU_ACCEL_H */

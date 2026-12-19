@@ -29,6 +29,7 @@
 #include "qemu/coroutine.h"
 
 #ifdef CONFIG_SAFESTACK
+/* Pointer to the unsafe stack, defined by the compiler */
 extern __thread void *__safestack_unsafe_stack_ptr;
 #endif
 
@@ -45,16 +46,24 @@ struct Coroutine {
     void *entry_arg;
     Coroutine *caller;
 
+    /* Only used when the coroutine has terminated.  */
     QSLIST_ENTRY(Coroutine) pool_next;
 
     size_t locks_held;
 
+    /* Only used when the coroutine has yielded.  */
     AioContext *ctx;
 
+    /* Used to catch and abort on illegal co-routine entry.
+     * Will contain the name of the function that had first
+     * scheduled the coroutine. */
     const char *scheduled;
 
     QSIMPLEQ_ENTRY(Coroutine) co_queue_next;
 
+    /* Coroutines that should be woken up when we yield or terminate.
+     * Only used when the coroutine is running.
+     */
     QSIMPLEQ_HEAD(, Coroutine) co_queue_wakeup;
 
     QSLIST_ENTRY(Coroutine) co_scheduled_next;

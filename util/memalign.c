@@ -39,6 +39,12 @@ void *qemu_try_memalign(size_t alignment, size_t size)
         g_assert(is_power_of_2(alignment));
     }
 
+    /*
+     * Handling of 0 allocations varies among the different
+     * platform APIs (for instance _aligned_malloc() will
+     * fail) -- ensure that we always return a valid non-NULL
+     * pointer that can be freed by qemu_vfree().
+     */
     if (size == 0) {
         size++;
     }
@@ -78,6 +84,7 @@ void qemu_vfree(void *ptr)
 {
     trace_qemu_vfree(ptr);
 #if !defined(CONFIG_POSIX_MEMALIGN) && defined(CONFIG_ALIGNED_MALLOC)
+    /* Only Windows _aligned_malloc needs a special free function */
     _aligned_free(ptr);
 #else
     free(ptr);

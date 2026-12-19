@@ -40,54 +40,86 @@
 #define _LINUX_VIRTIO_PCI_H
 
 #include "standard-headers/linux/types.h"
-#include "standard-headers/linux/kernel.h"
+#include "standard-headers/linux/const.h"
 
 #ifndef VIRTIO_PCI_NO_LEGACY
 
+/* A 32-bit r/o bitmask of the features supported by the host */
 #define VIRTIO_PCI_HOST_FEATURES	0
 
+/* A 32-bit r/w bitmask of features activated by the guest */
 #define VIRTIO_PCI_GUEST_FEATURES	4
 
+/* A 32-bit r/w PFN for the currently selected queue */
 #define VIRTIO_PCI_QUEUE_PFN		8
 
+/* A 16-bit r/o queue size for the currently selected queue */
 #define VIRTIO_PCI_QUEUE_NUM		12
 
+/* A 16-bit r/w queue selector */
 #define VIRTIO_PCI_QUEUE_SEL		14
 
+/* A 16-bit r/w queue notifier */
 #define VIRTIO_PCI_QUEUE_NOTIFY		16
 
+/* An 8-bit device status register.  */
 #define VIRTIO_PCI_STATUS		18
 
+/* An 8-bit r/o interrupt status register.  Reading the value will return the
+ * current contents of the ISR and will also clear it.  This is effectively
+ * a read-and-acknowledge. */
 #define VIRTIO_PCI_ISR			19
 
+/* MSI-X registers: only enabled if MSI-X is enabled. */
+/* A 16-bit vector for configuration changes. */
 #define VIRTIO_MSI_CONFIG_VECTOR        20
+/* A 16-bit vector for selected queue notifications. */
 #define VIRTIO_MSI_QUEUE_VECTOR         22
 
+/* The remaining space is defined by each driver as the per-driver
+ * configuration space */
 #define VIRTIO_PCI_CONFIG_OFF(msix_enabled)	((msix_enabled) ? 24 : 20)
+/* Deprecated: please use VIRTIO_PCI_CONFIG_OFF instead */
 #define VIRTIO_PCI_CONFIG(dev)	VIRTIO_PCI_CONFIG_OFF((dev)->msix_enabled)
 
+/* Virtio ABI version, this must match exactly */
 #define VIRTIO_PCI_ABI_VERSION		0
 
+/* How many bits to shift physical queue address written to QUEUE_PFN.
+ * 12 is historical, and due to x86 page size. */
 #define VIRTIO_PCI_QUEUE_ADDR_SHIFT	12
 
+/* The alignment to use between consumer and producer parts of vring.
+ * x86 pagesize again. */
 #define VIRTIO_PCI_VRING_ALIGN		4096
 
 #endif /* VIRTIO_PCI_NO_LEGACY */
 
+/* The bit of the ISR which indicates a device configuration change. */
 #define VIRTIO_PCI_ISR_CONFIG		0x2
+/* Vector value used to disable MSI for queue */
 #define VIRTIO_MSI_NO_VECTOR            0xffff
 
 #ifndef VIRTIO_PCI_NO_MODERN
 
+/* IDs for different capabilities.  Must all exist. */
 
+/* Common configuration */
 #define VIRTIO_PCI_CAP_COMMON_CFG	1
+/* Notifications */
 #define VIRTIO_PCI_CAP_NOTIFY_CFG	2
+/* ISR access */
 #define VIRTIO_PCI_CAP_ISR_CFG		3
+/* Device specific configuration */
 #define VIRTIO_PCI_CAP_DEVICE_CFG	4
+/* PCI configuration access */
 #define VIRTIO_PCI_CAP_PCI_CFG		5
+/* Additional shared memory capability */
 #define VIRTIO_PCI_CAP_SHARED_MEMORY_CFG 8
+/* PCI vendor data configuration */
 #define VIRTIO_PCI_CAP_VENDOR_CFG	9
 
+/* This is the PCI capability header: */
 struct virtio_pci_cap {
 	uint8_t cap_vndr;		/* Generic PCI field: PCI_CAP_ID_VNDR */
 	uint8_t cap_next;		/* Generic PCI field: next ptr. */
@@ -100,12 +132,16 @@ struct virtio_pci_cap {
 	uint32_t length;		/* Length of the structure, in bytes. */
 };
 
+/* This is the PCI vendor data capability header: */
 struct virtio_pci_vndr_data {
 	uint8_t cap_vndr;		/* Generic PCI field: PCI_CAP_ID_VNDR */
 	uint8_t cap_next;		/* Generic PCI field: next ptr. */
 	uint8_t cap_len;		/* Generic PCI field: capability length */
 	uint8_t cfg_type;		/* Identifies the structure. */
 	uint16_t vendor_id;	/* Identifies the vendor-specific format. */
+	/* For Vendor Definition */
+	/* Pads structure to a multiple of 4 bytes */
+	/* Reads must not have side effects */
 };
 
 struct virtio_pci_cap64 {
@@ -119,7 +155,9 @@ struct virtio_pci_notify_cap {
 	uint32_t notify_off_multiplier;	/* Multiplier for queue_notify_off. */
 };
 
+/* Fields in VIRTIO_PCI_CAP_COMMON_CFG: */
 struct virtio_pci_common_cfg {
+	/* About the whole device. */
 	uint32_t device_feature_select;	/* read-write */
 	uint32_t device_feature;		/* read-only */
 	uint32_t guest_feature_select;	/* read-write */
@@ -129,6 +167,7 @@ struct virtio_pci_common_cfg {
 	uint8_t device_status;		/* read-write */
 	uint8_t config_generation;		/* read-only */
 
+	/* About a specific virtqueue. */
 	uint16_t queue_select;		/* read-write */
 	uint16_t queue_size;		/* read-write, power of 2. */
 	uint16_t queue_msix_vector;	/* read-write */
@@ -142,6 +181,10 @@ struct virtio_pci_common_cfg {
 	uint32_t queue_used_hi;		/* read-write */
 };
 
+/*
+ * Warning: do not use sizeof on this: use offsetofend for
+ * specific fields you need.
+ */
 struct virtio_pci_modern_common_cfg {
 	struct virtio_pci_common_cfg cfg;
 
@@ -152,11 +195,13 @@ struct virtio_pci_modern_common_cfg {
 	uint16_t admin_queue_num;		/* read-only */
 };
 
+/* Fields in VIRTIO_PCI_CAP_PCI_CFG: */
 struct virtio_pci_cfg_cap {
 	struct virtio_pci_cap cap;
 	uint8_t pci_cfg_data[4]; /* Data for BAR access. */
 };
 
+/* Macro versions of offsets for the Old Timers! */
 #define VIRTIO_PCI_CAP_VNDR		0
 #define VIRTIO_PCI_CAP_NEXT		1
 #define VIRTIO_PCI_CAP_LEN		2
@@ -193,19 +238,25 @@ struct virtio_pci_cfg_cap {
 
 #endif /* VIRTIO_PCI_NO_MODERN */
 
+/* Admin command status. */
 #define VIRTIO_ADMIN_STATUS_OK		0
 
+/* Admin command opcode. */
 #define VIRTIO_ADMIN_CMD_LIST_QUERY	0x0
 #define VIRTIO_ADMIN_CMD_LIST_USE	0x1
 
+/* Admin command group type. */
+#define VIRTIO_ADMIN_GROUP_TYPE_SELF	0x0
 #define VIRTIO_ADMIN_GROUP_TYPE_SRIOV	0x1
 
+/* Transitional device admin command. */
 #define VIRTIO_ADMIN_CMD_LEGACY_COMMON_CFG_WRITE	0x2
 #define VIRTIO_ADMIN_CMD_LEGACY_COMMON_CFG_READ		0x3
 #define VIRTIO_ADMIN_CMD_LEGACY_DEV_CFG_WRITE		0x4
 #define VIRTIO_ADMIN_CMD_LEGACY_DEV_CFG_READ		0x5
 #define VIRTIO_ADMIN_CMD_LEGACY_NOTIFY_INFO		0x6
 
+/* Device parts access commands. */
 #define VIRTIO_ADMIN_CMD_CAP_ID_LIST_QUERY		0x7
 #define VIRTIO_ADMIN_CMD_DEVICE_CAP_GET			0x8
 #define VIRTIO_ADMIN_CMD_DRIVER_CAP_SET			0x9
@@ -218,7 +269,12 @@ struct virtio_pci_cfg_cap {
 
 struct virtio_admin_cmd_hdr {
 	uint16_t opcode;
+	/*
+	 * 1 - SR-IOV
+	 * 2-65535 - reserved
+	 */
 	uint16_t group_type;
+	/* Unused, reserved for future extensions. */
 	uint8_t reserved1[12];
 	uint64_t group_member_id;
 };
@@ -226,6 +282,7 @@ struct virtio_admin_cmd_hdr {
 struct virtio_admin_cmd_status {
 	uint16_t status;
 	uint16_t status_qualifier;
+	/* Unused, reserved for future extensions. */
 	uint8_t reserved2[4];
 };
 

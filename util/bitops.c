@@ -14,6 +14,9 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 
+/*
+ * Find the next set bit in a memory region.
+ */
 unsigned long find_next_bit(const unsigned long *addr, unsigned long size,
                             unsigned long offset)
 {
@@ -75,6 +78,10 @@ found_middle:
     return result + ctzl(tmp);
 }
 
+/*
+ * This implementation of find_{first,next}_zero_bit was stolen from
+ * Linus' asm-alpha/bitops.h.
+ */
 unsigned long find_next_zero_bit(const unsigned long *addr, unsigned long size,
                                  unsigned long offset)
 {
@@ -125,8 +132,10 @@ unsigned long find_last_bit(const unsigned long *addr, unsigned long size)
     unsigned long words;
     unsigned long tmp;
 
+    /* Start at final word. */
     words = size / BITS_PER_LONG;
 
+    /* Partial final word? */
     if (size & (BITS_PER_LONG-1)) {
         tmp = (addr[words] & (~0UL >> (BITS_PER_LONG
                                        - (size & (BITS_PER_LONG-1)))));
@@ -143,5 +152,6 @@ unsigned long find_last_bit(const unsigned long *addr, unsigned long size)
         }
     }
 
+    /* Not found */
     return size;
 }

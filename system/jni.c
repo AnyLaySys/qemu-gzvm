@@ -6,6 +6,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "system/replay.h"
 
 #ifdef __ANDROID__
 
@@ -17,8 +18,8 @@
 #include <setjmp.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
-#include "audio/audio.h"
-#include "block/aio.h"
+#include "qemu/audio.h"
+#include "qemu/aio.h"
 #include "qemu/main-loop.h"
 #include "system/gzvm.h"
 #include "system/runstate.h"
@@ -117,7 +118,7 @@ static void input_send(JniInput *event)
         int qcode = qemu_input_linux_to_qcode(event->value);
 
         if (qcode != Q_KEY_CODE_UNMAPPED) {
-            qemu_input_event_send_key_qcode(console, qcode, event->down);
+            qemu_input_event_send_key_linux(console, event->value, event->down);
         }
     }
 }
@@ -388,11 +389,11 @@ static jint jni_run(JNIEnv *env, jobject self, jstring work_dir,
     log_started = jni_log_start(&log);
     __android_log_print(ANDROID_LOG_INFO, "QEMU-GZVM",
                         "starting with %d arguments", argc);
-    aio_context_set_fdmon_io_uring_enabled(false);
     jni_exit_status = EXIT_FAILURE;
     jni_exit_armed = true;
     if (sigsetjmp(jni_exit_jump, 1) == 0) {
         qemu_init(argc, argv);
+        __android_log_write(ANDROID_LOG_INFO, "QEMU-GZVM", "QEMU initialized");
         pthread_mutex_lock(&jni_lock);
         stop_requested = jni_stop_requested;
         pthread_mutex_unlock(&jni_lock);
@@ -400,14 +401,18 @@ static jint jni_run(JNIEnv *env, jobject self, jstring work_dir,
             qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_UI);
         }
         bql_unlock();
+        replay_mutex_unlock();
+        replay_mutex_lock();
         bql_lock();
         status = qemu_main_loop();
+        __android_log_print(ANDROID_LOG_INFO, "QEMU-GZVM", "Main loop exited: %d", status);
         pthread_mutex_lock(&jni_lock);
         jni_running = false;
         pthread_mutex_unlock(&jni_lock);
         qemu_cleanup(status);
         gzvm_embedded_cleanup();
         bql_unlock();
+        replay_mutex_unlock();
     } else {
         status = jni_exit_status;
         __android_log_print(ANDROID_LOG_ERROR, "QEMU-GZVM",

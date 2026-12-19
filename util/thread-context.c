@@ -13,6 +13,7 @@
 #include "qemu/osdep.h"
 #include "qemu/thread-context.h"
 #include "qapi/error.h"
+#include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/qapi-builtin-visit.h"
 #include "qapi/visitor.h"
 #include "qemu/config-file.h"
@@ -47,6 +48,16 @@ static void *thread_context_run(void *opaque)
     qemu_sem_post(&tc->sem);
 
     while (true) {
+        /*
+         * Threads inherit the CPU affinity of the creating thread. For this
+         * reason, we create new (especially short-lived) threads from our
+         * persistent context thread.
+         *
+         * Especially when QEMU is not allowed to set the affinity itself,
+         * management tools can simply set the affinity of the context thread
+         * after creating the context, to have new threads created via
+         * the context inherit the CPU affinity automatically.
+         */
         switch (tc->thread_cmd) {
         case TC_CMD_NONE:
             break;
@@ -104,6 +115,10 @@ static void thread_context_set_cpu_affinity(Object *obj, Visitor *v,
     }
 
     if (tc->thread_id != -1) {
+        /*
+         * Note: we won't be adjusting the affinity of any thread that is still
+         * around, but only the affinity of the context thread.
+         */
         ret = qemu_thread_set_affinity(&tc->thread, bitmap, nbits);
         if (ret) {
             error_setg(errp, "Setting CPU affinity failed: %s", strerror(ret));
@@ -183,6 +198,7 @@ static void thread_context_set_node_affinity(Object *obj, Visitor *v,
         numa_bitmask_clearall(tmp_cpus);
         ret = numa_node_to_cpus(l->value, tmp_cpus);
         if (ret) {
+            /* We ignore any errors, such as impossible nodes. */
             continue;
         }
         for (i = 0; i < nbits; i++) {
@@ -199,6 +215,10 @@ static void thread_context_set_node_affinity(Object *obj, Visitor *v,
     }
 
     if (tc->thread_id != -1) {
+        /*
+         * Note: we won't be adjusting the affinity of any thread that is still
+         * around for now, but only the affinity of the context thread.
+         */
         ret = qemu_thread_set_affinity(&tc->thread, bitmap, nbits);
         if (ret) {
             error_setg(errp, "Setting CPU affinity failed: %s", strerror(ret));
@@ -238,6 +258,7 @@ static void thread_context_instance_complete(UserCreatable *uc, Error **errp)
                        QEMU_THREAD_JOINABLE);
     g_free(thread_name);
 
+    /* Wait until initialization of the thread is done. */
     while (tc->thread_id == -1) {
         qemu_sem_wait(&tc->sem);
     }
@@ -253,18 +274,21 @@ static void thread_context_instance_complete(UserCreatable *uc, Error **errp)
     }
 }
 
-static void thread_context_class_init(ObjectClass *oc, void *data)
+static void thread_context_class_init(ObjectClass *oc, const void *data)
 {
     UserCreatableClass *ucc = USER_CREATABLE_CLASS(oc);
 
     ucc->complete = thread_context_instance_complete;
-    object_class_property_add(oc, "thread-id", "int",
+    object_class_property_add(oc, "thread-id", "uint64",
+                              &uint64_type_info,
                               thread_context_get_thread_id, NULL, NULL,
                               NULL);
-    object_class_property_add(oc, "cpu-affinity", "int",
+    object_class_property_add(oc, "cpu-affinity", "[uint16]",
+                              &uint16List_type_info,
                               thread_context_get_cpu_affinity,
                               thread_context_set_cpu_affinity, NULL, NULL);
-    object_class_property_add(oc, "node-affinity", "int", NULL,
+    object_class_property_add(oc, "node-affinity", "[uint16]",
+                              &uint16List_type_info, NULL,
                               thread_context_set_node_affinity, NULL, NULL);
 }
 
@@ -299,7 +323,7 @@ static const TypeInfo thread_context_info = {
     .instance_size = sizeof(ThreadContext),
     .instance_init = thread_context_instance_init,
     .instance_finalize = thread_context_instance_finalize,
-    .interfaces = (InterfaceInfo[]) {
+    .interfaces = (const InterfaceInfo[]) {
         { TYPE_USER_CREATABLE },
         { }
     }

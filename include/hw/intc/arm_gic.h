@@ -70,24 +70,23 @@
 #include "arm_gic_common.h"
 #include "qom/object.h"
 
+/* Number of SGI target-list bits */
 #define GIC_TARGETLIST_BITS 8
-#define GIC_MAX_PRIORITY_BITS 8
-#define GIC_MIN_PRIORITY_BITS 4
 
 #define TYPE_ARM_GIC "arm_gic"
 typedef struct ARMGICClass ARMGICClass;
+/* This is reusing the GICState typedef from TYPE_ARM_GIC_COMMON */
 DECLARE_OBJ_CHECKERS(GICState, ARMGICClass,
                      ARM_GIC, TYPE_ARM_GIC)
 
 struct ARMGICClass {
+    /*< private >*/
     ARMGICCommonClass parent_class;
+    /*< public >*/
 
     DeviceRealize parent_realize;
 };
 
-static inline const char *gic_class_name(void)
-{
-    return "arm_gic";
-}
+const char *gic_class_name(void);
 
 #endif

@@ -2,6 +2,9 @@
 # Copyright (c) 2026 AnyLaySys
 
 gzvm_ss = ss.source_set()
+if is_android
+  gzvm_ss.add(android_log)
+endif
 gzvm_ss.add(files(
   'gzvm.c',
   'gzvm-accel-ops.c',

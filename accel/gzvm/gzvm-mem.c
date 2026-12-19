@@ -11,10 +11,10 @@
 #include <sys/ioctl.h>
 #include "qemu/error-report.h"
 #include "exec/cpu-common.h"
-#include "hw/boards.h"
+#include "hw/core/boards.h"
 #include "hw/core/cpu.h"
-#include "exec/memory.h"
-#include "exec/address-spaces.h"
+#include "system/memory.h"
+#include "system/address-spaces.h"
 #include "system/gzvm.h"
 #include "system/gzvm_int.h"
 #include "linux-headers/linux/gzvm.h"
@@ -174,7 +174,6 @@ static int gzvm_remove_mem_slot_locked(GZVMState *s, gzvm_slot *slot)
     return 0;
 }
 
-
 static int gzvm_add_mem_slot(GZVMState *s, uint8_t *hva, uint64_t gpa,
                               uint64_t size,
                   uint32_t flags)
@@ -266,20 +265,6 @@ static void gzvm_set_phys_mem_locked(GZVMState *s,
         return;
     }
 
-    /*
-     * The kernel driver forwards this flags word verbatim to the hypervisor as
-     * the MEMREGION_PURPOSE hypercall argument (see
-     * gzvm_arch_memregion_purpose() in arch/arm64/geniezone/vm.c), so it is not
-     * an advisory hint -- it tells GZ what the region *is*.  A read-only or
-     * ROMD region is the firmware image (-bios installs virt.gzvm-firmware via
-     * memory_region_init_rom_nomigrate(), which sets mr->readonly), and GZ
-     * expects it to be declared as PROTECT_FW rather than ordinary guest RAM.
-     * Declaring it as GUEST_MEM leaves the hypervisor's idea of the region's
-     * purpose wrong for the whole life of the VM.
-     *
-     * A direct -kernel boot has no read-only region at all, which is why only
-     * the UEFI path is affected.
-     */
     if (area->readonly || area->rom_device) {
         flags = GZVM_USER_MEM_REGION_PROTECT_FW;
     }

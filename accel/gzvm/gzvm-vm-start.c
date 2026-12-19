@@ -49,6 +49,8 @@ int gzvm_start_vm(void)
         struct gzvm_dtb_config dtb;
         dtb.dtb_addr = s->dtb_start;
         dtb.dtb_size = s->dtb_size;
+        gz_report("DTB GPA=0x%" PRIx64 " size=%" PRIu64,
+                  s->dtb_start, s->dtb_size);
         ret = gzvm_vm_ioctl(GZVM_SET_DTB_CONFIG, &dtb);
         if (ret != 0) {
             gz_report("gzvm: GZVM_SET_DTB_CONFIG failed: %s (errno=%d)",

@@ -26,6 +26,7 @@
 #define TYPE_VIRTIO_BLK "virtio-blk-device"
 OBJECT_DECLARE_TYPE(VirtIOBlock, VirtIOBlkClass, VIRTIO_BLK)
 
+/* This is the last element of the write scatter-gather list */
 struct virtio_blk_inhdr
 {
     unsigned char status;
@@ -46,6 +47,7 @@ struct VirtIOBlkConf
     bool report_discard_granularity;
     uint32_t max_discard_sectors;
     uint32_t max_write_zeroes_sectors;
+    uint32_t max_append_sectors;
     bool x_enable_wce_if_config_wce;
 };
 
@@ -64,6 +66,10 @@ struct VirtIOBlock {
     bool ioeventfd_starting;
     bool ioeventfd_stopping;
 
+    /*
+     * The AioContext for each virtqueue. The BlockDriverState will use the
+     * first element as its AioContext.
+     */
     AioContext **vq_aio_context;
 
     uint64_t host_features;
@@ -93,10 +99,13 @@ typedef struct MultiReqBuffer {
     VirtIOBlockReq *reqs[VIRTIO_BLK_MAX_MERGE_REQS];
     unsigned int num_reqs;
     bool is_write;
+    bool is_fua;
 } MultiReqBuffer;
 
 typedef struct VirtIOBlkClass {
+    /*< private >*/
     VirtioDeviceClass parent;
+    /*< public >*/
     bool (*handle_unknown_request)(VirtIOBlockReq *req, MultiReqBuffer *mrb,
                                    uint32_t type);
 } VirtIOBlkClass;

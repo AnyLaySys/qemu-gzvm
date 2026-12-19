@@ -24,316 +24,313 @@
  */
 
 #include "qemu/osdep.h"
-#include <linux/ioctl.h>
-#include <linux/if_tun.h>
-#include <net/if.h>
+#include "tap_int.h"
+
+
 #include <sys/ioctl.h>
-#include "clients.h"
+#include <sys/wait.h>
+#include <sys/socket.h>
+#include <net/if.h>
+
 #include "net/eth.h"
 #include "net/net.h"
-#include "net/tap.h"
+#include "clients.h"
+#include "monitor/monitor.h"
+#include "system/runstate.h"
+#include "system/system.h"
+#include "migration/misc.h"
 #include "qapi/error.h"
+#include "qemu/cutils.h"
+#include "qemu/error-report.h"
 #include "qemu/main-loop.h"
-#include "standard-headers/linux/virtio_net.h"
+#include "qemu/sockets.h"
+#include "hw/virtio/vhost.h"
+#include "hw/core/vmstate-if.h"
+#include "migration/vmstate.h"
+#include "qom/object.h"
+#include "qom/compat-properties.h"
 
-#ifndef TUNSETIFF
-#define TUNSETIFF _IOW('T', 202, int)
-#endif
-#ifndef TUNGETFEATURES
-#define TUNGETFEATURES _IOR('T', 207, unsigned int)
-#endif
-#ifndef TUNSETOFFLOAD
-#define TUNSETOFFLOAD _IOW('T', 208, unsigned int)
-#endif
-#ifndef TUNSETVNETHDRSZ
-#define TUNSETVNETHDRSZ _IOW('T', 216, int)
-#endif
-#ifndef TUNSETVNETLE
-#define TUNSETVNETLE _IOW('T', 220, int)
-#endif
-#ifndef TUNSETVNETBE
-#define TUNSETVNETBE _IOW('T', 222, int)
-#endif
-#ifndef IFF_TAP
-#define IFF_TAP 0x0002
-#endif
-#ifndef IFF_NO_PI
-#define IFF_NO_PI 0x1000
-#endif
-#ifndef IFF_VNET_HDR
-#define IFF_VNET_HDR 0x4000
-#endif
-#ifndef TUN_F_USO4
-#define TUN_F_USO4 0x20
-#endif
-#ifndef TUN_F_USO6
-#define TUN_F_USO6 0x40
-#endif
+#include "net/tap.h"
+#include "net/util.h"
 
-typedef struct TAPState {
+#include "net/vhost_net.h"
+
+static const int kernel_feature_bits[] = {
+    VIRTIO_F_NOTIFY_ON_EMPTY,
+    VIRTIO_RING_F_INDIRECT_DESC,
+    VIRTIO_RING_F_EVENT_IDX,
+    VIRTIO_NET_F_MRG_RXBUF,
+    VIRTIO_F_VERSION_1,
+    VIRTIO_NET_F_MTU,
+    VIRTIO_F_IOMMU_PLATFORM,
+    VIRTIO_F_RING_PACKED,
+    VIRTIO_F_RING_RESET,
+    VIRTIO_F_IN_ORDER,
+    VIRTIO_F_NOTIFICATION_DATA,
+    VIRTIO_NET_F_RSC_EXT,
+    VIRTIO_NET_F_HASH_REPORT,
+    VIRTIO_NET_F_GUEST_UDP_TUNNEL_GSO,
+    VIRTIO_NET_F_HOST_UDP_TUNNEL_GSO,
+    VHOST_INVALID_FEATURE_BIT
+};
+
+OBJECT_DECLARE_SIMPLE_TYPE(TAPState, TAP_NETDEV)
+
+static const VMStateDescription vmstate_tap;
+
+struct TAPState {
+    Object parent_obj;
+
     NetClientState nc;
     int fd;
+    int vhostfd;
+    uint32_t vhost_busyloop_timeout;
+    char down_script[1024];
+    char down_script_arg[128];
     uint8_t buf[NET_BUFSIZE];
-    bool r, w, vnet, ufo, uso, enabled;
-} TAPState;
+    bool read_poll;
+    bool write_poll;
+    bool using_vnet_hdr;
+    bool has_ufo;
+    bool has_uso;
+    bool has_tunnel;
+    bool enabled;
+    VHostNetState *vhost_net;
+    unsigned host_vnet_hdr_len;
+    Notifier exit;
+
+    int queue_index;
+    bool enable_poll_on_resume;
+    VMChangeStateEntry *vmstate;
+    bool permit_local_migration;
+};
+
+static void launch_script(const char *setup_script, const char *ifname,
+                          int fd, Error **errp);
 
 static void tap_send(void *opaque);
 static void tap_writable(void *opaque);
 
-static void tap_update(TAPState *s)
+static bool tap_is_explicit_no_script(const char *script_arg_name,
+                                      const char *script_arg_value)
 {
-    qemu_set_fd_handler(s->fd, s->r && s->enabled ? tap_send : NULL,
-                        s->w && s->enabled ? tap_writable : NULL, s);
+    if (!script_arg_value) {
+        return false;
+    }
+
+    if (script_arg_value[0] == '\0') {
+        return true;
+    }
+
+    if (strcmp(script_arg_value, "no") == 0) {
+        warn_report("'%s=no' is deprecated; use '%s=' instead",
+                    script_arg_name, script_arg_name);
+        return true;
+    }
+
+    return false;
 }
 
-static void tap_read_poll(TAPState *s, bool on)
+static char *tap_parse_script(const char *script_arg_name,
+                              const char *script_arg_value,
+                              const char *default_path)
 {
-    s->r = on;
-    tap_update(s);
+    if (tap_is_explicit_no_script(script_arg_name, script_arg_value)) {
+        return NULL;
+    }
+
+    if (!script_arg_value) {
+        return get_relocated_path(default_path);
+    }
+
+    return g_strdup(script_arg_value);
 }
 
-static void tap_write_poll(TAPState *s, bool on)
+static void tap_update_fd_handler(TAPState *s)
 {
-    s->w = on;
-    tap_update(s);
+    qemu_set_fd_handler(s->fd,
+                        s->read_poll && s->enabled ? tap_send : NULL,
+                        s->write_poll && s->enabled ? tap_writable : NULL,
+                        s);
+}
+
+static void tap_read_poll(TAPState *s, bool enable)
+{
+    if (enable && runstate_check(RUN_STATE_FINISH_MIGRATE)) {
+        s->enable_poll_on_resume = true;
+        return;
+    }
+    s->read_poll = enable;
+    tap_update_fd_handler(s);
+}
+
+static void tap_vm_state_change(void *opaque, bool running, RunState state)
+{
+    TAPState *s = opaque;
+
+    if (running) {
+        if (s->enable_poll_on_resume) {
+            tap_read_poll(s, true);
+            s->enable_poll_on_resume = false;
+        }
+    } else if (state == RUN_STATE_FINISH_MIGRATE) {
+        if (s->read_poll) {
+            s->enable_poll_on_resume = true;
+            tap_read_poll(s, false);
+        }
+    }
+}
+
+static void tap_write_poll(TAPState *s, bool enable)
+{
+    s->write_poll = enable;
+    tap_update_fd_handler(s);
 }
 
 static void tap_writable(void *opaque)
 {
     TAPState *s = opaque;
+
     tap_write_poll(s, false);
+
     qemu_flush_queued_packets(&s->nc);
 }
 
-static uint16_t csum16(const void *data, int len)
+static ssize_t tap_write_packet(TAPState *s, const struct iovec *iov, int iovcnt)
 {
-    const uint8_t *p = data;
-    uint32_t sum = 0;
-    while (len > 1) {
-        sum += ((uint16_t)p[0] << 8) | p[1];
-        p += 2;
-        len -= 2;
-    }
-    if (len) {
-        sum += (uint16_t)p[0] << 8;
-    }
-    while (sum >> 16) {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    return ~sum;
-}
+    ssize_t len;
 
-static void st16(uint8_t *p, uint16_t v)
-{
-    p[0] = v >> 8;
-    p[1] = v;
-}
+    len = RETRY_ON_EINTR(writev(s->fd, iov, iovcnt));
 
-static void st32(uint8_t *p, uint32_t v)
-{
-    p[0] = v >> 24;
-    p[1] = v >> 16;
-    p[2] = v >> 8;
-    p[3] = v;
-}
+    if (len == -1 && errno == EAGAIN) {
+        tap_write_poll(s, true);
+        return 0;
+    }
 
-static uint16_t ld16(const uint8_t *p)
-{
-    return ((uint16_t)p[0] << 8) | p[1];
-}
-
-static size_t tap_iov_to_buf(const struct iovec *iov, int iovcnt, uint8_t *buf,
-                             size_t max, size_t *total)
-{
-    size_t n = 0;
-    int i;
-    *total = 0;
-    for (i = 0; i < iovcnt; i++) {
-        size_t len = iov[i].iov_len;
-        *total += len;
-        if (n < max) {
-            size_t c = MIN(len, max - n);
-            memcpy(buf + n, iov[i].iov_base, c);
-            n += c;
-        }
-    }
-    return n;
-}
-
-static bool tap_dhcp(TAPState *s, const struct iovec *iov, int iovcnt,
-                     size_t *done)
-{
-    uint8_t pkt[2048], out[512];
-    static const uint8_t mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x57 };
-    static const uint8_t srv[4] = { 100, 99, 99, 1 };
-    static const uint8_t cli[4] = { 100, 99, 99, 99 };
-    static const uint8_t bcast[4] = { 100, 99, 99, 255 };
-    static const uint8_t mask[4] = { 255, 255, 255, 0 };
-    static const uint8_t dns[8] = { 223, 5, 5, 5, 119, 29, 29, 29 };
-    size_t n, off, base, opt, end, o, bp_len, len;
-    uint8_t msg = 0, resp;
-    uint16_t sport, dport;
-    n = tap_iov_to_buf(iov, iovcnt, pkt, sizeof(pkt), done);
-    off = s->vnet ? s->nc.vnet_hdr_len : 0;
-    if (n < off + 14 + 20 + 8 + 240) {
-        return false;
-    }
-    base = off;
-    if (pkt[base + 12] != 0x08 || pkt[base + 13] != 0x00 ||
-        (pkt[base + 14] & 0xf0) != 0x40 || pkt[base + 23] != 17) {
-        return false;
-    }
-    opt = base + 14 + ((pkt[base + 14] & 15) << 2);
-    if (opt + 8 + 240 > n) {
-        return false;
-    }
-    sport = ld16(pkt + opt);
-    dport = ld16(pkt + opt + 2);
-    if (sport != 68 || dport != 67) {
-        return false;
-    }
-    base = opt + 8;
-    if (pkt[base] != 1 || pkt[base + 1] != 1 || pkt[base + 2] != 6 ||
-        memcmp(pkt + base + 236, "\x63\x82\x53\x63", 4)) {
-        return false;
-    }
-    opt = base + 240;
-    end = n;
-    while (opt < end && pkt[opt] != 255) {
-        uint8_t t = pkt[opt++];
-        uint8_t l;
-        if (!t) {
-            continue;
-        }
-        if (opt >= end) {
-            return false;
-        }
-        l = pkt[opt++];
-        if (opt + l > end) {
-            return false;
-        }
-        if (t == 53 && l == 1) {
-            msg = pkt[opt];
-        }
-        opt += l;
-    }
-    if (msg != 1 && msg != 3) {
-        return false;
-    }
-    resp = msg == 1 ? 2 : 5;
-    off = s->vnet ? s->nc.vnet_hdr_len : 0;
-    memset(out, 0, sizeof(out));
-    memset(out + off, 0xff, 6);
-    memcpy(out + off + 6, mac, 6);
-    st16(out + off + 12, 0x0800);
-    o = off + 14;
-    out[o] = 0x45;
-    out[o + 8] = 64;
-    out[o + 9] = 17;
-    memcpy(out + o + 12, srv, 4);
-    memset(out + o + 16, 0xff, 4);
-    o += 20;
-    st16(out + o, 67);
-    st16(out + o + 2, 68);
-    o += 8;
-    out[o] = 2;
-    out[o + 1] = 1;
-    out[o + 2] = 6;
-    memcpy(out + o + 4, pkt + base + 4, 4);
-    memcpy(out + o + 10, pkt + base + 10, 2);
-    memcpy(out + o + 16, cli, 4);
-    memcpy(out + o + 20, srv, 4);
-    memcpy(out + o + 28, pkt + base + 28, 16);
-    memcpy(out + o + 236, "\x63\x82\x53\x63", 4);
-    o += 240;
-    out[o++] = 53; out[o++] = 1; out[o++] = resp;
-    out[o++] = 54; out[o++] = 4; memcpy(out + o, srv, 4); o += 4;
-    out[o++] = 51; out[o++] = 4; st32(out + o, 86400); o += 4;
-    out[o++] = 1; out[o++] = 4; memcpy(out + o, mask, 4); o += 4;
-    out[o++] = 3; out[o++] = 4; memcpy(out + o, srv, 4); o += 4;
-    out[o++] = 6; out[o++] = 8; memcpy(out + o, dns, 8); o += 8;
-    out[o++] = 28; out[o++] = 4; memcpy(out + o, bcast, 4); o += 4;
-    out[o++] = 255;
-    bp_len = o - (off + 14 + 20 + 8);
-    len = 20 + 8 + bp_len;
-    st16(out + off + 14 + 2, len);
-    st16(out + off + 14 + 10, csum16(out + off + 14, 20));
-    st16(out + off + 14 + 20 + 4, 8 + bp_len);
-    qemu_send_packet_async(&s->nc, out, o, NULL);
-    return true;
+    return len;
 }
 
 static ssize_t tap_receive_iov(NetClientState *nc, const struct iovec *iov,
                                int iovcnt)
 {
-    TAPState *s = DO_UPCAST(TAPState, nc, nc);
-    size_t done;
-    ssize_t n;
-    if (tap_dhcp(s, iov, iovcnt, &done)) {
-        return done;
+    TAPState *s = container_of(nc, TAPState, nc);
+    const struct iovec *iovp = iov;
+    g_autofree struct iovec *iov_copy = NULL;
+    struct virtio_net_hdr hdr = { };
+
+    if (s->host_vnet_hdr_len && !s->using_vnet_hdr) {
+        iov_copy = g_new(struct iovec, iovcnt + 1);
+        iov_copy[0].iov_base = &hdr;
+        iov_copy[0].iov_len =  s->host_vnet_hdr_len;
+        memcpy(&iov_copy[1], iov, iovcnt * sizeof(*iov));
+        iovp = iov_copy;
+        iovcnt++;
     }
-    n = RETRY_ON_EINTR(writev(s->fd, iov, iovcnt));
-    if (n < 0 && errno == EAGAIN) {
-        tap_write_poll(s, true);
-        return 0;
-    }
-    return n;
+
+    return tap_write_packet(s, iovp, iovcnt);
 }
 
 static ssize_t tap_receive(NetClientState *nc, const uint8_t *buf, size_t size)
 {
-    struct iovec iov = { .iov_base = (void *)buf, .iov_len = size };
+    struct iovec iov = {
+        .iov_base = (void *)buf,
+        .iov_len = size
+    };
+
     return tap_receive_iov(nc, &iov, 1);
 }
 
-static void tap_sent(NetClientState *nc, ssize_t len)
+#ifndef __sun__
+ssize_t tap_read_packet(int tapfd, uint8_t *buf, int maxlen)
 {
-    tap_read_poll(DO_UPCAST(TAPState, nc, nc), true);
+    return read(tapfd, buf, maxlen);
+}
+#endif
+
+static void tap_send_completed(NetClientState *nc, ssize_t len)
+{
+    TAPState *s = container_of(nc, TAPState, nc);
+    tap_read_poll(s, true);
 }
 
 static void tap_send(void *opaque)
 {
     TAPState *s = opaque;
+    int size;
     int packets = 0;
-    for (;;) {
+
+    while (true) {
         uint8_t *buf = s->buf;
-        uint8_t min_pkt[ETH_ZLEN];
-        size_t min_len = sizeof(min_pkt);
-        ssize_t n = RETRY_ON_EINTR(read(s->fd, s->buf, sizeof(s->buf)));
-        if (n <= 0) {
-            return;
+
+        size = tap_read_packet(s->fd, s->buf, sizeof(s->buf));
+        if (size <= 0) {
+            break;
         }
-        if (net_peer_needs_padding(&s->nc) &&
-            eth_pad_short_frame(min_pkt, &min_len, buf, n)) {
-            buf = min_pkt;
-            n = min_len;
+
+        if (s->host_vnet_hdr_len && size <= s->host_vnet_hdr_len) {
+            /* Invalid packet */
+            break;
         }
-        n = qemu_send_packet_async(&s->nc, buf, n, tap_sent);
-        if (n <= 0) {
-            if (!n) {
-                tap_read_poll(s, false);
-            }
-            return;
+
+        if (s->host_vnet_hdr_len && !s->using_vnet_hdr) {
+            buf  += s->host_vnet_hdr_len;
+            size -= s->host_vnet_hdr_len;
         }
-        if (++packets == 50) {
-            return;
+
+        size = qemu_send_packet_async(&s->nc, buf, size, tap_send_completed);
+        if (size == 0) {
+            tap_read_poll(s, false);
+            break;
+        } else if (size < 0) {
+            break;
+        }
+
+        /*
+         * When the host keeps receiving more packets while tap_send() is
+         * running we can hog the BQL.  Limit the number of
+         * packets that are processed per tap_send() callback to prevent
+         * stalling the guest.
+         */
+        packets++;
+        if (packets >= 50) {
+            break;
         }
     }
 }
 
 static bool tap_has_ufo(NetClientState *nc)
 {
-    return DO_UPCAST(TAPState, nc, nc)->ufo;
+    TAPState *s = container_of(nc, TAPState, nc);
+
+    assert(nc->info->type == NET_CLIENT_DRIVER_TAP);
+
+    return s->has_ufo;
 }
 
 static bool tap_has_uso(NetClientState *nc)
 {
-    return DO_UPCAST(TAPState, nc, nc)->uso;
+    TAPState *s = container_of(nc, TAPState, nc);
+
+    assert(nc->info->type == NET_CLIENT_DRIVER_TAP);
+
+    return s->has_uso;
+}
+
+static bool tap_has_tunnel(NetClientState *nc)
+{
+    TAPState *s = container_of(nc, TAPState, nc);
+
+    assert(nc->info->type == NET_CLIENT_DRIVER_TAP);
+    return s->has_tunnel;
 }
 
 static bool tap_has_vnet_hdr(NetClientState *nc)
 {
-    return DO_UPCAST(TAPState, nc, nc)->vnet;
+    TAPState *s = container_of(nc, TAPState, nc);
+
+    assert(nc->info->type == NET_CLIENT_DRIVER_TAP);
+
+    return !!s->host_vnet_hdr_len;
 }
 
 static bool tap_has_vnet_hdr_len(NetClientState *nc, int len)
@@ -343,178 +340,955 @@ static bool tap_has_vnet_hdr_len(NetClientState *nc, int len)
 
 static void tap_set_vnet_hdr_len(NetClientState *nc, int len)
 {
-    TAPState *s = DO_UPCAST(TAPState, nc, nc);
-    ioctl(s->fd, TUNSETVNETHDRSZ, &len);
+    TAPState *s = container_of(nc, TAPState, nc);
+
+    assert(nc->info->type == NET_CLIENT_DRIVER_TAP);
+
+    tap_fd_set_vnet_hdr_len(s->fd, len);
+    s->host_vnet_hdr_len = len;
+    s->using_vnet_hdr = true;
 }
 
 static int tap_set_vnet_le(NetClientState *nc, bool is_le)
 {
-    TAPState *s = DO_UPCAST(TAPState, nc, nc);
-    int v = is_le;
-    return ioctl(s->fd, TUNSETVNETLE, &v) ? -errno : 0;
+    TAPState *s = container_of(nc, TAPState, nc);
+
+    return tap_fd_set_vnet_le(s->fd, is_le);
 }
 
 static int tap_set_vnet_be(NetClientState *nc, bool is_be)
 {
-    TAPState *s = DO_UPCAST(TAPState, nc, nc);
-    int v = is_be;
-    return ioctl(s->fd, TUNSETVNETBE, &v) ? -errno : 0;
+    TAPState *s = container_of(nc, TAPState, nc);
+
+    return tap_fd_set_vnet_be(s->fd, is_be);
 }
 
-static void tap_set_offload(NetClientState *nc, int csum, int tso4, int tso6,
-                            int ecn, int ufo, int uso4, int uso6)
+static void tap_set_offload(NetClientState *nc, const NetOffloads *ol)
 {
-    TAPState *s = DO_UPCAST(TAPState, nc, nc);
-    unsigned flags = 0;
-    if (csum) {
-        flags |= TUN_F_CSUM;
-        if (tso4) {
-            flags |= TUN_F_TSO4;
-        }
-        if (tso6) {
-            flags |= TUN_F_TSO6;
-        }
-        if (ecn) {
-            flags |= TUN_F_TSO_ECN;
-        }
-        if (ufo) {
-            flags |= TUN_F_UFO;
-        }
-        if (uso4) {
-            flags |= TUN_F_USO4;
-        }
-        if (uso6) {
-            flags |= TUN_F_USO6;
-        }
+    TAPState *s = container_of(nc, TAPState, nc);
+    if (s->fd < 0) {
+        return;
     }
-    ioctl(s->fd, TUNSETOFFLOAD, flags);
+
+    tap_fd_set_offload(s->fd, ol);
+}
+
+static void tap_exit_notify(Notifier *notifier, void *data)
+{
+    TAPState *s = container_of(notifier, TAPState, exit);
+    Error *err = NULL;
+
+    launch_script(s->down_script, s->down_script_arg, s->fd, &err);
+    if (err) {
+        error_report_err(err);
+    }
 }
 
 static void tap_cleanup(NetClientState *nc)
 {
-    TAPState *s = DO_UPCAST(TAPState, nc, nc);
+    TAPState *s = container_of(nc, TAPState, nc);
+
+    if (s->vhost_net) {
+        vhost_net_cleanup(s->vhost_net);
+        g_free(s->vhost_net);
+        s->vhost_net = NULL;
+    }
+
     qemu_purge_queued_packets(nc);
-    qemu_set_fd_handler(s->fd, NULL, NULL, NULL);
+
+    if (s->exit.notify) {
+        tap_exit_notify(&s->exit, NULL);
+        qemu_remove_exit_notifier(&s->exit);
+        s->exit.notify = NULL;
+    }
+
+    if (s->vmstate) {
+        qemu_del_vm_change_state_handler(s->vmstate);
+        s->vmstate = NULL;
+    }
+
+    tap_read_poll(s, false);
+    tap_write_poll(s, false);
     close(s->fd);
+    s->fd = -1;
+
+    vmstate_unregister(VMSTATE_IF(s), &vmstate_tap, s);
 }
 
-static NetClientInfo tap_info = {
+static void tap_poll(NetClientState *nc, bool enable)
+{
+    TAPState *s = container_of(nc, TAPState, nc);
+    tap_read_poll(s, enable);
+    tap_write_poll(s, enable);
+}
+
+static bool tap_set_steering_ebpf(NetClientState *nc, int prog_fd)
+{
+    TAPState *s = container_of(nc, TAPState, nc);
+    assert(nc->info->type == NET_CLIENT_DRIVER_TAP);
+
+    return tap_fd_set_steering_ebpf(s->fd, prog_fd) == 0;
+}
+
+int tap_get_fd(NetClientState *nc)
+{
+    TAPState *s = container_of(nc, TAPState, nc);
+    assert(nc->info->type == NET_CLIENT_DRIVER_TAP);
+    return s->fd;
+}
+
+static int tap_get_mtu(NetClientState *nc)
+{
+    TAPState *s = container_of(nc, TAPState, nc);
+    assert(nc->info->type == NET_CLIENT_DRIVER_TAP);
+    return tap_fd_get_mtu(s->fd);
+}
+
+/*
+ * tap_get_vhost_net() can return NULL if a tap net-device backend is
+ * created with 'vhost=off' option, 'vhostforce=off' or no vhost or
+ * vhostforce or vhostfd options at all. Please see net_init_tap_one().
+ */
+static VHostNetState *tap_get_vhost_net(NetClientState *nc)
+{
+    TAPState *s = container_of(nc, TAPState, nc);
+    assert(nc->info->type == NET_CLIENT_DRIVER_TAP);
+    return s->vhost_net;
+}
+
+static bool tap_is_wait_incoming(NetClientState *nc)
+{
+    TAPState *s = container_of(nc, TAPState, nc);
+    assert(nc->info->type == NET_CLIENT_DRIVER_TAP);
+    return s->fd == -1;
+}
+
+static bool tap_pre_load(void *opaque, Error **errp)
+{
+    ERRP_GUARD();
+    TAPState *s = opaque;
+
+    if (s->fd != -1) {
+        error_setg(errp,
+                   "TAP is already initialized and cannot receive "
+                   "incoming fd");
+        error_append_hint(errp,
+                          "Migration parameter 'local' must be set"
+                          " before creating the TAP device.");
+        return false;
+    }
+
+    return true;
+}
+
+static bool tap_setup_vhost(TAPState *s, Error **errp);
+
+static bool tap_post_load(void *opaque, int version_id, Error **errp)
+{
+    ERRP_GUARD();
+    TAPState *s = opaque;
+
+    if (s->fd < 0) {
+        error_setg(errp, "FD was not loaded during incoming migration");
+        return false;
+    }
+
+    if (!tap_setup_vhost(s, errp)) {
+        error_prepend(errp,
+                      "Failed to setup vhost during TAP post-load: ");
+        return false;
+    }
+
+    tap_read_poll(s, true);
+    return true;
+}
+
+static bool tap_needed(void *opaque)
+{
+    TAPState *s = opaque;
+
+    return s->permit_local_migration && migrate_local();
+}
+
+static const VMStateDescription vmstate_tap = {
+    .name = "net-tap",
+    .priority = MIG_PRI_BACKEND,
+    .pre_load_errp = tap_pre_load,
+    .post_load_errp = tap_post_load,
+    .needed = tap_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_FD(fd, TAPState),
+        VMSTATE_BOOL(using_vnet_hdr, TAPState),
+        VMSTATE_BOOL(has_ufo, TAPState),
+        VMSTATE_BOOL(has_uso, TAPState),
+        VMSTATE_BOOL(has_tunnel, TAPState),
+        VMSTATE_BOOL(enabled, TAPState),
+        VMSTATE_UINT32(host_vnet_hdr_len, TAPState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static char *tap_vmstate_if_get_id(VMStateIf *obj)
+{
+    TAPState *s = TAP_NETDEV(obj);
+    char *res = g_strdup_printf("%s/%d", s->nc.name, s->queue_index);
+    return res;
+}
+
+static bool tap_get_permit_local_migration_prop(Object *obj, Error **errp)
+{
+    TAPState *s = TAP_NETDEV(obj);
+    return s->permit_local_migration;
+}
+
+static void tap_set_permit_local_migration_prop(Object *obj, bool value,
+                                                Error **errp)
+{
+    TAPState *s = TAP_NETDEV(obj);
+    s->permit_local_migration = value;
+}
+
+static void tap_instance_init(Object *obj)
+{
+    TAPState *s = TAP_NETDEV(obj);
+    s->permit_local_migration = false;
+}
+
+static void tap_class_init(ObjectClass *klass, const void *data)
+{
+    VMStateIfClass *vc = VMSTATE_IF_CLASS(klass);
+
+    vc->get_id = tap_vmstate_if_get_id;
+
+    object_class_property_add_bool(klass, "x-permit-local-migration",
+                                   tap_get_permit_local_migration_prop,
+                                   tap_set_permit_local_migration_prop);
+}
+
+static const TypeInfo tap_netdev_info = {
+    .name = TYPE_TAP_NETDEV,
+    .parent = TYPE_OBJECT,
+    .instance_size = sizeof(TAPState),
+    .instance_init = tap_instance_init,
+    .instance_post_init = object_apply_compat_props,
+    .class_init = tap_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_VMSTATE_IF },
+        { }
+    },
+};
+
+static void tap_net_client_destructor(NetClientState *nc)
+{
+    TAPState *s = container_of(nc, TAPState, nc);
+    object_unref(OBJECT(s));
+}
+
+/* fd support */
+
+static NetClientInfo net_tap_info = {
     .type = NET_CLIENT_DRIVER_TAP,
     .size = sizeof(TAPState),
     .receive = tap_receive,
     .receive_iov = tap_receive_iov,
+    .poll = tap_poll,
     .cleanup = tap_cleanup,
     .has_ufo = tap_has_ufo,
     .has_uso = tap_has_uso,
+    .has_tunnel = tap_has_tunnel,
     .has_vnet_hdr = tap_has_vnet_hdr,
     .has_vnet_hdr_len = tap_has_vnet_hdr_len,
     .set_offload = tap_set_offload,
     .set_vnet_hdr_len = tap_set_vnet_hdr_len,
     .set_vnet_le = tap_set_vnet_le,
     .set_vnet_be = tap_set_vnet_be,
+    .set_steering_ebpf = tap_set_steering_ebpf,
+    .is_wait_incoming = tap_is_wait_incoming,
+    .get_vhost_net = tap_get_vhost_net,
+    .get_mtu = tap_get_mtu,
 };
 
-static int tap_open(char *ifname, bool want_vnet, bool need_vnet, bool *vnet,
-                    bool *ufo, bool *uso, Error **errp)
+static TAPState *new_tap(NetClientState *peer,
+                         const char *model,
+                         const char *name,
+                         int queue_index,
+                         bool has_permit_local_migration,
+                         bool permit_local_migration)
 {
-    static const char *paths[] = { "/dev/net/tun", "/dev/tun" };
-    struct ifreq ifr;
-    unsigned int features = 0, offload;
-    int fd = -1, i, len = sizeof(struct virtio_net_hdr);
-    for (i = 0; i < ARRAY_SIZE(paths); i++) {
-        fd = RETRY_ON_EINTR(open(paths[i], O_RDWR));
-        if (fd >= 0) {
-            break;
+    TAPState *s = TAP_NETDEV(object_new(TYPE_TAP_NETDEV));
+
+    qemu_net_client_setup(&s->nc, &net_tap_info, peer, model, name,
+                          tap_net_client_destructor, true, true);
+
+    s->queue_index = queue_index;
+
+    s->enable_poll_on_resume = false;
+    s->vmstate = qemu_add_vm_change_state_handler(tap_vm_state_change, s);
+
+    if (has_permit_local_migration) {
+        s->permit_local_migration = permit_local_migration;
+    }
+
+    vmstate_register(VMSTATE_IF(s), VMSTATE_INSTANCE_ID_ANY, &vmstate_tap, s);
+
+    return s;
+}
+
+static TAPState *net_tap_fd_init(NetClientState *peer,
+                                 const char *model,
+                                 const char *name,
+                                 int fd,
+                                 int vnet_hdr,
+                                 int queue_index,
+                                 bool has_permit_local_migration,
+                                 bool permit_local_migration)
+{
+    NetOffloads ol = {};
+    TAPState *s = new_tap(peer, model, name, queue_index,
+                          has_permit_local_migration,
+                          permit_local_migration);
+
+    s->fd = fd;
+    s->host_vnet_hdr_len = vnet_hdr ? sizeof(struct virtio_net_hdr) : 0;
+    s->using_vnet_hdr = false;
+    s->has_ufo = tap_probe_has_ufo(s->fd);
+    s->has_uso = tap_probe_has_uso(s->fd);
+    s->has_tunnel = tap_probe_has_tunnel(s->fd);
+    s->enabled = true;
+    tap_set_offload(&s->nc, &ol);
+    /*
+     * Make sure host header length is set correctly in tap:
+     * it might have been modified by another instance of qemu.
+     */
+    if (vnet_hdr) {
+        tap_fd_set_vnet_hdr_len(s->fd, s->host_vnet_hdr_len);
+    }
+    tap_read_poll(s, true);
+    s->vhost_net = NULL;
+
+    return s;
+}
+
+static void close_all_fds_after_fork(int excluded_fd)
+{
+    const int skip_fd[] = {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO,
+                           excluded_fd};
+    unsigned int nskip = ARRAY_SIZE(skip_fd);
+
+    /*
+     * skip_fd must be an ordered array of distinct fds, exclude
+     * excluded_fd if already included in the [STDIN_FILENO - STDERR_FILENO]
+     * range
+     */
+    if (excluded_fd <= STDERR_FILENO) {
+        nskip--;
+    }
+
+    qemu_close_all_open_fd(skip_fd, nskip);
+}
+
+static void launch_script(const char *setup_script, const char *ifname,
+                          int fd, Error **errp)
+{
+    int pid, status;
+    char *args[3];
+    char **parg;
+
+    /* try to launch network script */
+    pid = fork();
+    if (pid < 0) {
+        error_setg_errno(errp, errno, "could not launch network script %s",
+                         setup_script);
+        return;
+    }
+    if (pid == 0) {
+        close_all_fds_after_fork(fd);
+        parg = args;
+        *parg++ = (char *)setup_script;
+        *parg++ = (char *)ifname;
+        *parg = NULL;
+        execv(setup_script, args);
+        _exit(1);
+    } else {
+        while (waitpid(pid, &status, 0) != pid) {
+            /* loop */
+        }
+
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            return;
+        }
+        error_setg(errp, "network script %s failed with status %d",
+                   setup_script, status);
+    }
+}
+
+static int recv_fd(int c)
+{
+    int fd;
+    uint8_t msgbuf[CMSG_SPACE(sizeof(fd))];
+    struct msghdr msg = {
+        .msg_control = msgbuf,
+        .msg_controllen = sizeof(msgbuf),
+    };
+    struct cmsghdr *cmsg;
+    struct iovec iov;
+    uint8_t req[1];
+    ssize_t len;
+
+    cmsg = CMSG_FIRSTHDR(&msg);
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(fd));
+    msg.msg_controllen = cmsg->cmsg_len;
+
+    iov.iov_base = req;
+    iov.iov_len = sizeof(req);
+
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+
+    len = recvmsg(c, &msg, 0);
+    if (len > 0) {
+        memcpy(&fd, CMSG_DATA(cmsg), sizeof(fd));
+        return fd;
+    }
+
+    return len;
+}
+
+static int net_bridge_run_helper(const char *helper, const char *bridge,
+                                 Error **errp)
+{
+    sigset_t oldmask, mask;
+    g_autofree char *default_helper = NULL;
+    int pid, status;
+    char *args[5];
+    char **parg;
+    int sv[2];
+
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &mask, &oldmask);
+
+    if (!helper) {
+        helper = default_helper = get_relocated_path(DEFAULT_BRIDGE_HELPER);
+    }
+
+    if (socketpair(PF_UNIX, SOCK_STREAM, 0, sv) == -1) {
+        error_setg_errno(errp, errno, "socketpair() failed");
+        return -1;
+    }
+
+    /* try to launch bridge helper */
+    pid = fork();
+    if (pid < 0) {
+        error_setg_errno(errp, errno, "Can't fork bridge helper");
+        return -1;
+    }
+    if (pid == 0) {
+        char *fd_buf = NULL;
+        char *br_buf = NULL;
+        char *helper_cmd = NULL;
+
+        close_all_fds_after_fork(sv[1]);
+        fd_buf = g_strdup_printf("%s%d", "--fd=", sv[1]);
+
+        if (strrchr(helper, ' ') || strrchr(helper, '\t')) {
+            /* assume helper is a command */
+
+            if (strstr(helper, "--br=") == NULL) {
+                br_buf = g_strdup_printf("%s%s", "--br=", bridge);
+            }
+
+            helper_cmd = g_strdup_printf("%s %s %s %s", helper,
+                            "--use-vnet", fd_buf, br_buf ? br_buf : "");
+
+            parg = args;
+            *parg++ = (char *)"sh";
+            *parg++ = (char *)"-c";
+            *parg++ = helper_cmd;
+            *parg++ = NULL;
+
+            execv("/bin/sh", args);
+            g_free(helper_cmd);
+        } else {
+            /* assume helper is just the executable path name */
+
+            br_buf = g_strdup_printf("%s%s", "--br=", bridge);
+
+            parg = args;
+            *parg++ = (char *)helper;
+            *parg++ = (char *)"--use-vnet";
+            *parg++ = fd_buf;
+            *parg++ = br_buf;
+            *parg++ = NULL;
+
+            execv(helper, args);
+        }
+        g_free(fd_buf);
+        g_free(br_buf);
+        _exit(1);
+
+    } else {
+        int fd;
+        int saved_errno;
+
+        close(sv[1]);
+
+        fd = RETRY_ON_EINTR(recv_fd(sv[0]));
+        saved_errno = errno;
+
+        close(sv[0]);
+
+        while (waitpid(pid, &status, 0) != pid) {
+            /* loop */
+        }
+        sigprocmask(SIG_SETMASK, &oldmask, NULL);
+        if (fd < 0) {
+            error_setg_errno(errp, saved_errno,
+                             "failed to recv file descriptor");
+            return -1;
+        }
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            error_setg(errp, "bridge helper failed");
+            return -1;
+        }
+        return fd;
+    }
+}
+
+int net_init_bridge(const Netdev *netdev, const char *name,
+                    NetClientState *peer, Error **errp)
+{
+    const NetdevBridgeOptions *bridge;
+    const char *helper, *br;
+    TAPState *s;
+    int fd, vnet_hdr;
+
+    assert(netdev->type == NET_CLIENT_DRIVER_BRIDGE);
+    bridge = &netdev->u.bridge;
+    helper = bridge->helper;
+    br     = bridge->br ?: DEFAULT_BRIDGE_INTERFACE;
+
+    fd = net_bridge_run_helper(helper, br, errp);
+    if (fd == -1) {
+        return -1;
+    }
+
+    if (!qemu_set_blocking(fd, false, errp)) {
+        return -1;
+    }
+    vnet_hdr = tap_probe_vnet_hdr(fd, errp);
+    if (vnet_hdr < 0) {
+        close(fd);
+        return -1;
+    }
+    s = net_tap_fd_init(peer, "bridge", name, fd, vnet_hdr, 0, true, false);
+
+    qemu_set_info_str(&s->nc, "helper=%s,br=%s", helper, br);
+
+    return 0;
+}
+
+static int net_tap_init(const NetdevTapOptions *tap, int *vnet_hdr,
+                        const char *setup_script, char *ifname,
+                        size_t ifname_sz, int mq_required, Error **errp)
+{
+    Error *err = NULL;
+    int fd, vnet_hdr_required;
+
+    if (tap->has_vnet_hdr) {
+        *vnet_hdr = tap->vnet_hdr;
+        vnet_hdr_required = *vnet_hdr;
+    } else {
+        *vnet_hdr = 1;
+        vnet_hdr_required = 0;
+    }
+
+    fd = RETRY_ON_EINTR(tap_open(ifname, ifname_sz, vnet_hdr, vnet_hdr_required,
+                      mq_required, errp));
+    if (fd < 0) {
+        return -1;
+    }
+
+    if (setup_script) {
+        launch_script(setup_script, ifname, fd, &err);
+        if (err) {
+            error_propagate(errp, err);
+            close(fd);
+            return -1;
         }
     }
-    if (fd < 0) {
-        error_setg_errno(errp, errno, "could not open tun");
-        return -1;
-    }
-    memset(&ifr, 0, sizeof(ifr));
-    ioctl(fd, TUNGETFEATURES, &features);
-    ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
-    if (want_vnet && (features & IFF_VNET_HDR)) {
-        ifr.ifr_flags |= IFF_VNET_HDR;
-        *vnet = true;
-    } else if (need_vnet) {
-        error_setg(errp, "vnet_hdr=on requested but unsupported");
-        close(fd);
-        return -1;
-    }
-    snprintf(ifr.ifr_name, IFNAMSIZ, "%s", ifname[0] ? ifname : "tap%d");
-    if (ioctl(fd, TUNSETIFF, &ifr)) {
-        error_setg_errno(errp, errno, "could not configure tap");
-        close(fd);
-        return -1;
-    }
-    snprintf(ifname, IFNAMSIZ, "%s", ifr.ifr_name);
-    if (*vnet) {
-        ioctl(fd, TUNSETVNETHDRSZ, &len);
-    }
-    offload = TUN_F_CSUM | TUN_F_UFO;
-    *ufo = ioctl(fd, TUNSETOFFLOAD, offload) == 0;
-    offload = TUN_F_CSUM | TUN_F_USO4 | TUN_F_USO6;
-    *uso = ioctl(fd, TUNSETOFFLOAD, offload) == 0;
-    g_unix_set_fd_nonblocking(fd, true, NULL);
+
     return fd;
+}
+
+static bool tap_setup_vhost(TAPState *s, Error **errp)
+{
+    VhostNetOptions options;
+
+    if (s->vhostfd == -1) {
+        return true;
+    }
+
+    options.backend_type = VHOST_BACKEND_TYPE_KERNEL;
+    options.net_backend = &s->nc;
+    options.busyloop_timeout = s->vhost_busyloop_timeout;
+    options.opaque = (void *)(uintptr_t)s->vhostfd;
+    options.nvqs = 2;
+    options.feature_bits = kernel_feature_bits;
+    options.get_acked_features = NULL;
+    options.save_acked_features = NULL;
+    options.max_tx_queue_size = 0;
+    options.is_vhost_user = false;
+
+    s->vhost_net = vhost_net_init(&options);
+    if (!s->vhost_net) {
+        error_setg(errp,
+                   "vhost-net requested but could not be initialized");
+        return false;
+    }
+
+    /* vhostfd ownership is passed to s->vhost_net */
+    s->vhostfd = -1;
+
+    return true;
+}
+
+static bool net_init_tap_one(const NetdevTapOptions *tap, NetClientState *peer,
+                             const char *name,
+                             const char *ifname, const char *script,
+                             const char *downscript, int vhostfd,
+                             int vnet_hdr, int fd, int queue_index,
+                             Error **errp)
+{
+    TAPState *s = net_tap_fd_init(peer, tap->helper ? "bridge" : "tap",
+                                  name, fd, vnet_hdr, queue_index,
+                                  tap->has_x_permit_local_migration,
+                                  tap->x_permit_local_migration);
+    bool sndbuf_required = tap->has_sndbuf;
+    int sndbuf =
+        (tap->has_sndbuf && tap->sndbuf) ? MIN(tap->sndbuf, INT_MAX) : INT_MAX;
+
+    if (!tap_set_sndbuf(fd, sndbuf, sndbuf_required ? errp : NULL) &&
+        sndbuf_required) {
+        goto failed;
+    }
+
+    if (tap->fd || tap->fds) {
+        qemu_set_info_str(&s->nc, "fd=%d", fd);
+    } else if (tap->helper) {
+        qemu_set_info_str(&s->nc, "helper=%s", tap->helper);
+    } else {
+        qemu_set_info_str(&s->nc, "ifname=%s,script=%s,downscript=%s", ifname,
+                          script ?: "", downscript ?: "");
+
+        if (downscript) {
+            snprintf(s->down_script, sizeof(s->down_script), "%s", downscript);
+            snprintf(s->down_script_arg, sizeof(s->down_script_arg),
+                     "%s", ifname);
+            s->exit.notify = tap_exit_notify;
+            qemu_add_exit_notifier(&s->exit);
+        }
+    }
+
+    s->vhostfd = vhostfd;
+    s->vhost_busyloop_timeout = tap->has_poll_us ? tap->poll_us : 0;
+    if (!tap_setup_vhost(s, errp)) {
+        goto failed;
+    }
+
+    return true;
+
+failed:
+    qemu_del_net_client(&s->nc);
+    return false;
+}
+
+static bool unblock_fds(int *fds, int nfds, Error **errp)
+{
+    for (int i = 0; i < nfds; i++) {
+        if (!qemu_set_blocking(fds[i], false, errp)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static int tap_parse_fds_and_queues(const NetdevTapOptions *tap, int **fds,
+                                    Error **errp)
+{
+    int queues = 1;
+
+    if (tap->has_queues + !!tap->helper + !!tap->fds + !!tap->fd > 1) {
+        error_setg(errp, "queues=, helper=, fds= and fd= are mutual exclusive");
+        return -1;
+    }
+
+    if (tap->has_queues) {
+        if (tap->queues > INT_MAX) {
+            error_setg(errp, "queues exceeds maximum %d", INT_MAX);
+            return -1;
+        }
+        if (tap->queues == 0) {
+            error_setg(errp, "queues must be greater than zero");
+            return -1;
+        }
+        queues = tap->queues;
+        *fds = NULL;
+    } else if (tap->fd || tap->fds) {
+        queues = net_parse_fds(tap->fd ?: tap->fds, fds,
+                               tap->fd ? 1 : 0, errp);
+        if (!*fds) {
+            return -1;
+        }
+    } else if (tap->helper) {
+        int fd = net_bridge_run_helper(tap->helper,
+                                       tap->br ?: DEFAULT_BRIDGE_INTERFACE,
+                                       errp);
+        if (fd < 0) {
+            return -1;
+        }
+
+        queues = 1;
+        *fds = g_new(int, 1);
+        **fds = fd;
+    }
+
+    if (*fds && !unblock_fds(*fds, queues, errp)) {
+        net_free_fds(*fds, queues);
+        return -1;
+    }
+
+    return queues;
+}
+
+static bool tap_parse_vhost_fds(const NetdevTapOptions *tap, int **vhost_fds,
+                                int queues, Error **errp)
+{
+    bool need_vhost = tap->has_vhost ? tap->vhost :
+        ((tap->vhostfd || tap->vhostfds) ||
+         (tap->has_vhostforce && tap->vhostforce));
+
+    if (!need_vhost) {
+        *vhost_fds = NULL;
+        return true;
+    }
+
+    if (tap->vhostfd || tap->vhostfds) {
+        if (net_parse_fds(tap->vhostfd ?: tap->vhostfds,
+                          vhost_fds, queues, errp) < 0) {
+            return false;
+        }
+    } else {
+        *vhost_fds = g_new(int, queues);
+        for (int i = 0; i < queues; i++) {
+            int vhostfd = open("/dev/vhost-net", O_RDWR);
+            if (vhostfd < 0) {
+                error_setg_file_open(errp, errno, "/dev/vhost-net");
+                net_free_fds(*vhost_fds, i);
+                return false;
+            }
+            (*vhost_fds)[i] = vhostfd;
+        }
+    }
+
+    if (!unblock_fds(*vhost_fds, queues, errp)) {
+        net_free_fds(*vhost_fds, queues);
+        return false;
+    }
+
+    return true;
 }
 
 int net_init_tap(const Netdev *netdev, const char *name,
                  NetClientState *peer, Error **errp)
 {
-    const NetdevTapOptions *tap = &netdev->u.tap;
-    char ifname[IFNAMSIZ] = "";
-    bool vnet = false, ufo = false, uso = false;
-    int fd;
-    TAPState *s;
-    if ((tap->script && strcmp(tap->script, "no")) ||
-        (tap->downscript && strcmp(tap->downscript, "no"))) {
-        error_setg(errp, "only script=no,downscript=no is supported");
+    const NetdevTapOptions *tap;
+    int fd = -1, vnet_hdr = 0, i = 0, queues;
+    /* for the no-fd, no-helper case */
+    char ifname[128];
+    int *fds = NULL, *vhost_fds = NULL;
+    bool incoming_fds;
+
+    assert(netdev->type == NET_CLIENT_DRIVER_TAP);
+    tap = &netdev->u.tap;
+
+    if (tap->has_vhost && !tap->vhost && (tap->vhostfds || tap->vhostfd)) {
+        error_setg(errp, "vhostfd(s)= is not valid without vhost");
         return -1;
     }
-    if (tap->ifname) {
-        snprintf(ifname, sizeof(ifname), "%s", tap->ifname);
-    }
-    fd = tap_open(ifname, !tap->has_vnet_hdr || tap->vnet_hdr,
-                  tap->has_vnet_hdr && tap->vnet_hdr, &vnet, &ufo, &uso, errp);
-    if (fd < 0) {
+
+    if (tap->has_queues + !!tap->helper + !!tap->fds + !!tap->fd > 1) {
+        error_setg(errp, "queues=, helper=, fds= and fd= are mutual exclusive");
         return -1;
     }
-    s = DO_UPCAST(TAPState, nc, qemu_new_net_client(&tap_info, peer, "tap", name));
-    s->fd = fd;
-    s->vnet = vnet;
-    s->nc.vnet_hdr_len = vnet ? sizeof(struct virtio_net_hdr) : 0;
-    s->ufo = ufo;
-    s->uso = uso;
-    s->enabled = true;
-    qemu_set_info_str(&s->nc, "ifname=%s", ifname);
-    tap_read_poll(s, true);
+
+    if ((tap->fd || tap->fds || tap->helper) &&
+        (tap->ifname || tap->script || tap->downscript ||
+         tap->has_vnet_hdr)) {
+        error_setg(errp, "ifname=, script=, downscript=, vnet_hdr= "
+                   "are invalid with fd=/fds=/helper=");
+        return -1;
+    }
+
+    incoming_fds = tap->x_permit_local_migration && migrate_local() &&
+                   runstate_check(RUN_STATE_INMIGRATE);
+
+    if (incoming_fds &&
+        (tap->fd || tap->fds || tap->helper || tap->br || tap->ifname ||
+         tap->has_sndbuf || tap->has_vnet_hdr ||
+         !tap_is_explicit_no_script("script", tap->script) ||
+         !tap_is_explicit_no_script("downscript", tap->downscript))) {
+        error_setg(errp, "Local incoming migration of TAP device (-incoming, "
+                   "migration parameter @local is set, "
+                   "TAP parameter @x-permit-local-migration is set) "
+                   "is incompatible with "
+                   "fd=, fds=, helper=, br=, ifname=, sndbuf= and vnet_hdr=, "
+                   "and requires explicit empty script= and downscript=");
+        return -1;
+    }
+
+    queues = tap_parse_fds_and_queues(tap, &fds, errp);
+    if (queues < 0) {
+        return -1;
+    }
+
+    /*
+     * QEMU hubs do not support multiqueue tap, in this case peer is set.
+     * For -netdev, peer is always NULL.
+     */
+    if (peer && queues > 1) {
+        error_setg(errp, "Multiqueue tap cannot be used with hubs");
+        goto fail;
+    }
+
+    if (!tap_parse_vhost_fds(tap, &vhost_fds, queues, errp)) {
+        goto fail;
+    }
+
+    if (incoming_fds) {
+        for (i = 0; i < queues; i++) {
+            TAPState *s = new_tap(peer, "tap", name, i,
+                                  tap->has_x_permit_local_migration,
+                                  tap->x_permit_local_migration);
+            qemu_set_info_str(&s->nc, "incoming");
+
+            s->fd = -1;
+            if (vhost_fds) {
+                s->vhostfd = vhost_fds[i];
+                s->vhost_busyloop_timeout = tap->has_poll_us ? tap->poll_us : 0;
+            } else {
+                s->vhostfd = -1;
+            }
+        }
+    } else if (fds) {
+        for (i = 0; i < queues; i++) {
+            if (i == 0) {
+                vnet_hdr = tap_probe_vnet_hdr(fds[i], errp);
+                if (vnet_hdr < 0) {
+                    goto fail;
+                }
+            } else if (vnet_hdr != tap_probe_vnet_hdr(fds[i], NULL)) {
+                error_setg(errp,
+                           "vnet_hdr not consistent across given tap fds");
+                goto fail;
+            }
+
+            if (!net_init_tap_one(tap, peer, name, ifname,
+                                  NULL, NULL,
+                                  vhost_fds ? vhost_fds[i] : -1,
+                                  vnet_hdr, fds[i], i, errp)) {
+                goto fail;
+            }
+        }
+    } else {
+        g_autofree char *script =
+            tap_parse_script("script", tap->script, DEFAULT_NETWORK_SCRIPT);
+        g_autofree char *downscript =
+            tap_parse_script("downscript", tap->downscript,
+                             DEFAULT_NETWORK_DOWN_SCRIPT);
+
+        if (tap->ifname) {
+            pstrcpy(ifname, sizeof ifname, tap->ifname);
+        } else {
+            ifname[0] = '\0';
+        }
+
+        for (i = 0; i < queues; i++) {
+            fd = net_tap_init(tap, &vnet_hdr, i >= 1 ? NULL : script,
+                              ifname, sizeof ifname, queues > 1, errp);
+            if (fd == -1) {
+                goto fail;
+            }
+
+            if (queues > 1 && i == 0 && !tap->ifname) {
+                if (tap_fd_get_ifname(fd, ifname)) {
+                    error_setg(errp, "Fail to get ifname");
+                    goto fail;
+                }
+            }
+
+            if (!net_init_tap_one(tap, peer, name, ifname,
+                                  i >= 1 ? NULL : script,
+                                  i >= 1 ? NULL : downscript,
+                                  vhost_fds ? vhost_fds[i] : -1,
+                                  vnet_hdr, fd, i, errp)) {
+                goto fail;
+            }
+        }
+    }
+
     return 0;
+
+fail:
+    if (fd != -1) {
+        close(fd);
+    }
+    net_free_fds(fds, queues);
+    net_free_fds(vhost_fds, queues);
+    return -1;
 }
 
 int tap_enable(NetClientState *nc)
 {
-    TAPState *s = DO_UPCAST(TAPState, nc, nc);
-    s->enabled = true;
-    tap_update(s);
-    return 0;
+    TAPState *s = container_of(nc, TAPState, nc);
+    int ret;
+
+    if (s->enabled) {
+        return 0;
+    } else {
+        ret = tap_fd_enable(s->fd);
+        if (ret == 0) {
+            s->enabled = true;
+            tap_update_fd_handler(s);
+        }
+        return ret;
+    }
 }
 
 int tap_disable(NetClientState *nc)
 {
-    TAPState *s = DO_UPCAST(TAPState, nc, nc);
-    s->enabled = false;
-    tap_update(s);
-    return 0;
+    TAPState *s = container_of(nc, TAPState, nc);
+    int ret;
+
+    if (s->enabled == 0) {
+        return 0;
+    } else {
+        ret = tap_fd_disable(s->fd);
+        if (ret == 0) {
+            qemu_purge_queued_packets(nc);
+            s->enabled = false;
+            tap_update_fd_handler(s);
+        }
+        return ret;
+    }
 }
 
-int tap_get_fd(NetClientState *nc)
+static void tap_register_types(void)
 {
-    return DO_UPCAST(TAPState, nc, nc)->fd;
+    type_register_static(&tap_netdev_info);
 }
 
-struct vhost_net *tap_get_vhost_net(NetClientState *nc)
-{
-    return NULL;
-}
+type_init(tap_register_types)

@@ -17,8 +17,8 @@
 #include "system/gzvm_int.h"
 #include "linux-headers/linux/gzvm.h"
 #include "exec/cpu-common.h"
-#include "exec/memory.h"
-#include "exec/address-spaces.h"
+#include "system/memory.h"
+#include "system/address-spaces.h"
 #include "qemu/main-loop.h"
 #include "system/runstate.h"
 #include "qemu/guest-random.h"
@@ -47,7 +47,7 @@ void gzvm_embedded_cleanup(void)
     if (unlock) bql_unlock();
 }
 
-static int gzvm_init_vcpu(CPUState *cpu)
+int gzvm_init_vcpu(CPUState *cpu)
 {
     struct GZVCPUState *vcpu = g_new0(struct GZVCPUState, 1);
     int ret;
@@ -81,44 +81,38 @@ static int gzvm_cpu_exec(CPUState *cpu)
     if (qatomic_load_acquire(&cpu->exit_request)) {
         gzvm_cpu_kick_self();
     }
+    if (!cpu->cpu_index) {
+        gz_report_once("vCPU 0 entering GZVM_RUN");
+    }
     ret = gzvm_vcpu_ioctl(cpu, GZVM_RUN, run);
+    int run_errno = ret < 0 ? errno : 0;
+
+    if (!cpu->cpu_index) {
+        gz_report_once("vCPU 0 GZVM_RUN returned %d errno=%d immediate_exit=%u",
+                       ret, run_errno, run->immediate_exit);
+    }
     bql_lock();
 
-    /*
-     * Clear the kick.  cpu_exit() in hw/core/cpu-common.c sets exit_request and
-     * nothing in the tree ever clears it, so without this the first kick a vCPU
-     * receives latches for the life of the VM: every later entry here calls
-     * gzvm_cpu_kick_self(), which sets run->immediate_exit, and the host driver
-     * honours that at the top of GZVM_RUN ("if (vcpu->run->immediate_exit == 1)"
-     * in gzvm_vcpu.c) and returns without entering the guest.
-     *
-     * That vCPU then makes no forward progress at all, and it does so at full
-     * speed: gzvm_eat_signals() clears immediate_exit, we return EXCP_INTERRUPT,
-     * gzvm_vcpu_thread_is_idle() returns false so qemu_wait_io_event() does not
-     * park, and we come straight back here to set immediate_exit again.  Each
-     * turn of that loop takes and drops the BQL, and the BQL is global, so a
-     * single stuck vCPU starves every other vCPU, the main loop and the
-     * iothreads.  Nothing deadlocks, so the guest reports no hung tasks and no
-     * RCU stalls -- it just runs orders of magnitude too slowly, and the more
-     * vCPUs there are the likelier it is that at least one has been kicked.
-     *
-     * Upstream kvm_cpu_exec() clears exit_request at the end of every call for
-     * exactly this reason.  Done here rather than after the exit_reason switch
-     * below because that switch returns from many places.
-     */
     qatomic_set(&cpu->exit_request, 0);
 
     if (ret < 0) {
-        if (errno == EINTR || errno == EAGAIN) {
+        if (run_errno == EINTR || run_errno == EAGAIN) {
             gzvm_eat_signals(cpu);
             return EXCP_INTERRUPT;
         }
-        gz_report("gzvm: GZVM_RUN failed: %s (errno=%d)", strerror(errno), errno);
+        gz_report("gzvm: GZVM_RUN failed: %s (errno=%d)",
+                  strerror(run_errno), run_errno);
         return -1;
+    }
+
+    if (!cpu->cpu_index) {
+        gz_report_once("vCPU 0 first exit reason %u", run->exit_reason);
     }
 
     switch (run->exit_reason) {
     case GZVM_EXIT_MMIO: {
+        gz_report_once("First MMIO GPA=0x%" PRIx64 " write=%u",
+                       (uint64_t)run->mmio.phys_addr, run->mmio.is_write);
         return gzvm_handle_mmio_exit(cpu, run);
     }
     case GZVM_EXIT_SYSTEM_EVENT:
@@ -195,7 +189,7 @@ void gzvm_cpu_synchronize_post_init(CPUState *cpu)
     run_on_cpu(cpu, do_gzvm_cpu_synchronize_post_init, RUN_ON_CPU_NULL);
 }
 
-static bool gzvm_cpu_thread_init(CPUState *cpu)
+static void gzvm_cpu_thread_init(CPUState *cpu)
 {
     rcu_register_thread();
 
@@ -207,16 +201,8 @@ static bool gzvm_cpu_thread_init(CPUState *cpu)
     gzvm_init_cpu_signals();
     gzvm_init_vcpu_sigsegv();
 
-    if (gzvm_init_vcpu(cpu)) {
-        cpu_thread_signal_destroyed(cpu);
-        bql_unlock();
-        rcu_unregister_thread();
-        return false;
-    }
-
     cpu_thread_signal_created(cpu);
     qemu_guest_random_seed_thread_part2(cpu->random_seed);
-    return true;
 }
 
 static void gzvm_cpu_thread_cleanup(CPUState *cpu)
@@ -237,8 +223,9 @@ void *gzvm_cpu_thread_fn(void *arg)
     CPUState *cpu = arg;
     int ret;
 
-    if (!gzvm_cpu_thread_init(cpu)) {
-        return NULL;
+    gzvm_cpu_thread_init(cpu);
+    if (!cpu->cpu_index) {
+        gz_report("vCPU 0 ready");
     }
 
     do {
@@ -251,20 +238,8 @@ void *gzvm_cpu_thread_fn(void *arg)
                 vm_stop(RUN_STATE_INTERNAL_ERROR);
             }
         }
-        /*
-         * qemu_wait_io_event(), not qemu_wait_io_event_common(): the latter
-         * never blocks, so while the VM is not yet running (cpu_can_run() is
-         * false during machine init, when runstate is still PRELAUNCH) this
-         * loop would spin without ever reaching gzvm_cpu_exec() -- the only
-         * place that releases the BQL.  The vCPU thread then holds the BQL
-         * forever and the main thread can never finish machine init or reach
-         * vm_start(), so the VM hangs before any firmware or kernel runs.
-         *
-         * qemu_wait_io_event() parks on cpu->halt_cond while
-         * cpu_thread_is_idle() holds, which releases the BQL; resume_all_vcpus()
-         * clears cpu->stopped and broadcasts halt_cond to wake us.
-         */
-        qemu_wait_io_event(cpu);
+
+        qemu_process_cpu_events(cpu);
     } while (!cpu->unplug || cpu_can_run(cpu));
 
     gzvm_cpu_thread_cleanup(cpu);

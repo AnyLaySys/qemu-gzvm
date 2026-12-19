@@ -26,18 +26,25 @@ struct ThreadContextClass {
 };
 
 struct ThreadContext {
+    /* private */
     Object parent;
 
+    /* private */
     unsigned int thread_id;
     QemuThread thread;
 
+    /* Semaphore to wait for context thread action. */
     QemuSemaphore sem;
+    /* Semaphore to wait for action in context thread. */
     QemuSemaphore sem_thread;
+    /* Mutex to synchronize requests. */
     QemuMutex mutex;
 
+    /* Commands for the thread to execute. */
     int thread_cmd;
     void *thread_cmd_data;
 
+    /* CPU affinity bitmap used for initialization. */
     unsigned long *init_cpu_bitmap;
     int init_cpu_nbits;
 };

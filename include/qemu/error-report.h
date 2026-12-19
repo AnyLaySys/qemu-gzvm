@@ -14,6 +14,7 @@
 #define QEMU_ERROR_REPORT_H
 
 typedef struct Location {
+    /* all members are private to qemu-error.c */
     enum { LOC_NONE, LOC_CMDLINE, LOC_FILE } kind;
     int num;
     const void *ptr;
@@ -47,6 +48,10 @@ bool warn_report_once_cond(bool *printed, const char *fmt, ...)
 
 void error_init(const char *argv0);
 
+/*
+ * Similar to error_report(), except it prints the message just once.
+ * Return true when it prints, false otherwise.
+ */
 #define error_report_once(fmt, ...)                     \
     ({                                                  \
         static bool print_once_;                        \
@@ -54,6 +59,10 @@ void error_init(const char *argv0);
                                fmt, ##__VA_ARGS__);     \
     })
 
+/*
+ * Similar to warn_report(), except it prints the message just once.
+ * Return true when it prints, false otherwise.
+ */
 #define warn_report_once(fmt, ...)                      \
     ({                                                  \
         static bool print_once_;                        \
@@ -64,5 +73,11 @@ void error_init(const char *argv0);
 extern bool message_with_timestamp;
 extern bool error_with_guestname;
 extern const char *error_guest_name;
+
+/*
+ * Return current datetime in ISO 8601 format.
+ * Caller is responsible to g_free() the returned string.
+ */
+char *real_time_iso8601(void);
 
 #endif

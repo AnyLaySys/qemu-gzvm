@@ -33,6 +33,7 @@
 typedef struct TimedAverageWindow TimedAverageWindow;
 typedef struct TimedAverage TimedAverage;
 
+/* All fields of both structures are private */
 
 struct TimedAverageWindow {
     uint64_t      min;             /* minimum value accounted in the window */

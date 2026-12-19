@@ -25,29 +25,38 @@
 
 #include "qemu/osdep.h"
 #include "qapi/error.h"
-#include "block/aio.h"
+#include "qemu/aio.h"
 #include "block/thread-pool.h"
 #include "block/graph-lock.h"
 #include "qemu/main-loop.h"
+#include "qemu/mem-reentrancy.h"
 #include "qemu/atomic.h"
 #include "qemu/lockcnt.h"
 #include "qemu/rcu_queue.h"
 #include "block/raw-aio.h"
 #include "qemu/coroutine_int.h"
 #include "qemu/coroutine-tls.h"
-#include "system/cpu-timers.h"
+#include "exec/icount.h"
 #include "trace.h"
 
+/***********************************************************/
+/* bottom halves (can be seen as timers which expire ASAP) */
 
+/* QEMUBH::flags values */
 enum {
+    /* Already enqueued and waiting for aio_bh_poll() */
     BH_PENDING   = (1 << 0),
 
+    /* Invoke the callback */
     BH_SCHEDULED = (1 << 1),
 
+    /* Delete without invoking callback */
     BH_DELETED   = (1 << 2),
 
+    /* Delete after invoking callback */
     BH_ONESHOT   = (1 << 3),
 
+    /* Schedule periodically when the event loop is idle */
     BH_IDLE      = (1 << 4),
 };
 
@@ -61,20 +70,44 @@ struct QEMUBH {
     MemReentrancyGuard *reentrancy_guard;
 };
 
+/* Called concurrently from any thread */
 static void aio_bh_enqueue(QEMUBH *bh, unsigned new_flags)
 {
     AioContext *ctx = bh->ctx;
     unsigned old_flags;
 
+    /*
+     * Synchronizes with atomic_fetch_and() in aio_bh_dequeue(), ensuring that
+     * insertion starts after BH_PENDING is set.
+     */
     old_flags = qatomic_fetch_or(&bh->flags, BH_PENDING | new_flags);
 
     if (!(old_flags & BH_PENDING)) {
+        /*
+         * At this point the bottom half becomes visible to aio_bh_poll().
+         * This insertion thus synchronizes with QSLIST_MOVE_ATOMIC in
+         * aio_bh_poll(), ensuring that:
+         * 1. any writes needed by the callback are visible from the callback
+         *    after aio_bh_dequeue() returns bh.
+         * 2. ctx is loaded before the callback has a chance to execute and bh
+         *    could be freed.
+         */
         QSLIST_INSERT_HEAD_ATOMIC(&ctx->bh_list, bh, next);
     }
 
     aio_notify(ctx);
+    if (unlikely(icount_enabled())) {
+        /*
+         * Workaround for record/replay.
+         * vCPU execution should be suspended when new BH is set.
+         * This is needed to avoid guest timeouts caused
+         * by the long cycles of the execution.
+         */
+        icount_notify_exit();
+    }
 }
 
+/* Only called from aio_bh_poll() and aio_ctx_finalize() */
 static QEMUBH *aio_bh_dequeue(BHList *head, unsigned *flags)
 {
     QEMUBH *bh = QSLIST_FIRST_RCU(head);
@@ -85,6 +118,10 @@ static QEMUBH *aio_bh_dequeue(BHList *head, unsigned *flags)
 
     QSLIST_REMOVE_HEAD(head, next);
 
+    /*
+     * Synchronizes with qatomic_fetch_or() in aio_bh_enqueue(), ensuring that
+     * the removal finishes before BH_PENDING is reset.
+     */
     *flags = qatomic_fetch_and(&bh->flags,
                               ~(BH_PENDING | BH_SCHEDULED | BH_IDLE));
     return bh;
@@ -123,6 +160,7 @@ void aio_bh_call(QEMUBH *bh)
 {
     bool last_engaged_in_io = false;
 
+    /* Make a copy of the guard-pointer as cb may free the bh */
     MemReentrancyGuard *reentrancy_guard = bh->reentrancy_guard;
     if (reentrancy_guard) {
         last_engaged_in_io = reentrancy_guard->engaged_in_io;
@@ -139,14 +177,21 @@ void aio_bh_call(QEMUBH *bh)
     }
 }
 
+/* Multiple occurrences of aio_bh_poll cannot be called concurrently. */
 int aio_bh_poll(AioContext *ctx)
 {
     BHListSlice slice;
     BHListSlice *s;
     int ret = 0;
 
+    /* Synchronizes with QSLIST_INSERT_HEAD_ATOMIC in aio_bh_enqueue().  */
     QSLIST_MOVE_ATOMIC(&slice.bh_list, &ctx->bh_list);
 
+    /*
+     * GCC13 [-Werror=dangling-pointer=] complains that the local variable
+     * 'slice' is being stored in the global 'ctx->bh_slice_list' but the
+     * list is emptied before this function returns.
+     */
 #if !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpragmas"
@@ -168,6 +213,7 @@ int aio_bh_poll(AioContext *ctx)
         }
 
         if ((flags & (BH_SCHEDULED | BH_DELETED)) == BH_SCHEDULED) {
+            /* Idle BHs don't count as progress */
             if (!(flags & BH_IDLE)) {
                 ret = 1;
             }
@@ -191,11 +237,16 @@ void qemu_bh_schedule(QEMUBH *bh)
     aio_bh_enqueue(bh, BH_SCHEDULED);
 }
 
+/* This func is async.
+ */
 void qemu_bh_cancel(QEMUBH *bh)
 {
     qatomic_and(&bh->flags, ~BH_SCHEDULED);
 }
 
+/* This func is async.The bottom half will do the delete action at the finial
+ * end.
+ */
 void qemu_bh_delete(QEMUBH *bh)
 {
     aio_bh_enqueue(bh, BH_DELETED);
@@ -206,10 +257,15 @@ static int64_t aio_compute_bh_timeout(BHList *head, int timeout)
     QEMUBH *bh;
 
     QSLIST_FOREACH_RCU(bh, head, next) {
-        if ((bh->flags & (BH_SCHEDULED | BH_DELETED)) == BH_SCHEDULED) {
-            if (bh->flags & BH_IDLE) {
+        int flags = qatomic_load_acquire(&bh->flags);
+        if ((flags & (BH_SCHEDULED | BH_DELETED)) == BH_SCHEDULED) {
+            if (flags & BH_IDLE) {
+                /* idle bottom halves will be polled at least
+                 * every 10ms */
                 timeout = 10000000;
             } else {
+                /* non-idle bottom halves will be executed
+                 * immediately */
                 return 0;
             }
         }
@@ -252,8 +308,14 @@ aio_ctx_prepare(GSource *source, gint    *timeout)
 
     qatomic_set(&ctx->notify_me, qatomic_read(&ctx->notify_me) | 1);
 
+    /*
+     * Write ctx->notify_me before computing the timeout
+     * (reading bottom half flags, etc.).  Pairs with
+     * smp_mb in aio_notify().
+     */
     smp_mb();
 
+    /* We assume there is no timeout already supplied */
     *timeout = qemu_timeout_ns_to_ms(aio_compute_timeout(ctx));
 
     if (aio_prepare(ctx)) {
@@ -270,18 +332,21 @@ aio_ctx_check(GSource *source)
     QEMUBH *bh;
     BHListSlice *s;
 
+    /* Finish computing the timeout before clearing the flag.  */
     qatomic_store_release(&ctx->notify_me, qatomic_read(&ctx->notify_me) & ~1);
     aio_notify_accept(ctx);
 
     QSLIST_FOREACH_RCU(bh, &ctx->bh_list, next) {
-        if ((bh->flags & (BH_SCHEDULED | BH_DELETED)) == BH_SCHEDULED) {
+        int flags = qatomic_load_acquire(&bh->flags);
+        if ((flags & (BH_SCHEDULED | BH_DELETED)) == BH_SCHEDULED) {
             return true;
         }
     }
 
     QSIMPLEQ_FOREACH(s, &ctx->bh_slice_list, next) {
         QSLIST_FOREACH_RCU(bh, &s->bh_list, next) {
-            if ((bh->flags & (BH_SCHEDULED | BH_DELETED)) == BH_SCHEDULED) {
+            int flags = qatomic_load_acquire(&bh->flags);
+            if ((flags & (BH_SCHEDULED | BH_DELETED)) == BH_SCHEDULED) {
                 return true;
             }
         }
@@ -302,28 +367,42 @@ aio_ctx_dispatch(GSource     *source,
 }
 
 static void
-aio_ctx_finalize(GSource     *source)
+aio_ctx_finalize(GSource *source)
 {
     AioContext *ctx = (AioContext *) source;
     QEMUBH *bh;
     unsigned flags;
 
+    if (!ctx->initialized) {
+        return;
+    }
+
     thread_pool_free_aio(ctx->thread_pool);
 
-#ifdef CONFIG_LINUX_IO_URING
-    if (ctx->linux_io_uring) {
-        luring_detach_aio_context(ctx->linux_io_uring, ctx);
-        luring_cleanup(ctx->linux_io_uring);
-        ctx->linux_io_uring = NULL;
+#ifdef CONFIG_LINUX_AIO
+    if (ctx->linux_aio) {
+        laio_detach_aio_context(ctx->linux_aio, ctx);
+        laio_cleanup(ctx->linux_aio);
+        ctx->linux_aio = NULL;
     }
 #endif
 
     assert(QSLIST_EMPTY(&ctx->scheduled_coroutines));
     qemu_bh_delete(ctx->co_schedule_bh);
 
+    /* There must be no aio_bh_poll() calls going on */
     assert(QSIMPLEQ_EMPTY(&ctx->bh_slice_list));
 
     while ((bh = aio_bh_dequeue(&ctx->bh_list, &flags))) {
+        /*
+         * qemu_bh_delete() must have been called on BHs in this AioContext. In
+         * many cases memory leaks, hangs, or inconsistent state occur when a
+         * BH is leaked because something still expects it to run.
+         *
+         * If you hit this, fix the lifecycle of the BH so that
+         * qemu_bh_delete() and any associated cleanup is called before the
+         * AioContext is finalized.
+         */
         if (unlikely(!(flags & BH_DELETED))) {
             fprintf(stderr, "%s: BH '%s' leaked, aborting...\n",
                     __func__, bh->name);
@@ -336,10 +415,11 @@ aio_ctx_finalize(GSource     *source)
     aio_set_event_notifier(ctx, &ctx->notifier, NULL, NULL, NULL);
     event_notifier_cleanup(&ctx->notifier);
     qemu_rec_mutex_destroy(&ctx->lock);
-    qemu_lockcnt_destroy(&ctx->list_lock);
     timerlistgroup_deinit(&ctx->tlg);
     unregister_aiocontext(ctx);
     aio_context_destroy(ctx);
+    /* aio_context_destroy() still needs the lock */
+    qemu_lockcnt_destroy(&ctx->list_lock);
 }
 
 static GSourceFuncs aio_source_funcs = {
@@ -351,7 +431,6 @@ static GSourceFuncs aio_source_funcs = {
 
 GSource *aio_get_g_source(AioContext *ctx)
 {
-    aio_context_use_g_source(ctx);
     g_source_ref(&ctx->source);
     return &ctx->source;
 }
@@ -364,34 +443,38 @@ ThreadPoolAio *aio_get_thread_pool(AioContext *ctx)
     return ctx->thread_pool;
 }
 
-#ifdef CONFIG_LINUX_IO_URING
-LuringState *aio_setup_linux_io_uring(AioContext *ctx, Error **errp)
+#ifdef CONFIG_LINUX_AIO
+LinuxAioState *aio_setup_linux_aio(AioContext *ctx, Error **errp)
 {
-    if (ctx->linux_io_uring) {
-        return ctx->linux_io_uring;
+    if (!ctx->linux_aio) {
+        ctx->linux_aio = laio_init(errp);
+        if (ctx->linux_aio) {
+            laio_attach_aio_context(ctx->linux_aio, ctx);
+        }
     }
-
-    ctx->linux_io_uring = luring_init(errp);
-    if (!ctx->linux_io_uring) {
-        return NULL;
-    }
-
-    luring_attach_aio_context(ctx->linux_io_uring, ctx);
-    return ctx->linux_io_uring;
+    return ctx->linux_aio;
 }
 
-LuringState *aio_get_linux_io_uring(AioContext *ctx)
+LinuxAioState *aio_get_linux_aio(AioContext *ctx)
 {
-    assert(ctx->linux_io_uring);
-    return ctx->linux_io_uring;
+    assert(ctx->linux_aio);
+    return ctx->linux_aio;
 }
 #endif
 
 void aio_notify(AioContext *ctx)
 {
+    /*
+     * Write e.g. ctx->bh_list before writing ctx->notified.  Pairs with
+     * smp_mb() in aio_notify_accept().
+     */
     smp_wmb();
     qatomic_set(&ctx->notified, true);
 
+    /*
+     * Write ctx->notified (and also ctx->bh_list) before reading ctx->notify_me.
+     * Pairs with smp_mb() in aio_ctx_prepare or aio_poll.
+     */
     smp_mb();
     if (qatomic_read(&ctx->notify_me)) {
         event_notifier_set(&ctx->notifier);
@@ -402,6 +485,11 @@ void aio_notify_accept(AioContext *ctx)
 {
     qatomic_set(&ctx->notified, false);
 
+    /*
+     * Order reads of ctx->notified (in aio_context_notifier_poll()) and the
+     * above clearing of ctx->notified before reads of e.g. bh->flags.  Pairs
+     * with smp_wmb() in aio_notify.
+     */
     smp_mb();
 }
 
@@ -417,16 +505,23 @@ static void aio_context_notifier_cb(EventNotifier *e)
     event_notifier_test_and_clear(&ctx->notifier);
 }
 
+/* Returns true if aio_notify() was called (e.g. a BH was scheduled) */
 static bool aio_context_notifier_poll(void *opaque)
 {
     EventNotifier *e = opaque;
     AioContext *ctx = container_of(e, AioContext, notifier);
 
+    /*
+     * No need for load-acquire because we just want to kick the
+     * event loop.  aio_notify_accept() takes care of synchronizing
+     * the event loop with the producers.
+     */
     return qatomic_read(&ctx->notified);
 }
 
 static void aio_context_notifier_poll_ready(EventNotifier *e)
 {
+    /* Do nothing, we just wanted to kick the event loop */
 }
 
 static void co_schedule_bh_cb(void *opaque)
@@ -448,6 +543,7 @@ static void co_schedule_bh_cb(void *opaque)
         QSLIST_REMOVE_HEAD(&straight, co_scheduled_next);
         trace_aio_co_schedule_bh_cb(ctx, co);
 
+        /* Protected by write barrier in qemu_aio_coroutine_enter */
         qatomic_set(&co->scheduled, NULL);
         qemu_aio_coroutine_enter(ctx, co);
     }
@@ -455,19 +551,42 @@ static void co_schedule_bh_cb(void *opaque)
 
 AioContext *aio_context_new(Error **errp)
 {
+    ERRP_GUARD();
     int ret;
     AioContext *ctx;
 
+    /*
+     * ctx is freed by g_source_unref() (e.g. aio_context_unref()). ctx's
+     * resources are freed as follows:
+     *
+     * 1. By aio_ctx_finalize() after aio_context_new() has returned and set
+     *    ->initialized = true.
+     *
+     * 2. By manual cleanup code in this function's error paths before goto
+     *    fail.
+     *
+     * Be careful to free resources in both cases!
+     */
     ctx = (AioContext *) g_source_new(&aio_source_funcs, sizeof(AioContext));
     QSLIST_INIT(&ctx->bh_list);
     QSIMPLEQ_INIT(&ctx->bh_slice_list);
-    aio_context_setup(ctx);
 
     ret = event_notifier_init(&ctx->notifier, false);
     if (ret < 0) {
         error_setg_errno(errp, -ret, "Failed to initialize event notifier");
         goto fail;
     }
+
+    /*
+     * Resources cannot easily be freed manually after aio_context_setup(). If
+     * you add any new resources to AioContext, it's probably best to acquire
+     * them before aio_context_setup().
+     */
+    if (!aio_context_setup(ctx, errp)) {
+        event_notifier_cleanup(&ctx->notifier);
+        goto fail;
+    }
+
     g_source_set_can_recurse(&ctx->source, true);
     qemu_lockcnt_init(&ctx->list_lock);
 
@@ -478,8 +597,8 @@ AioContext *aio_context_new(Error **errp)
                            aio_context_notifier_cb,
                            aio_context_notifier_poll,
                            aio_context_notifier_poll_ready);
-#ifdef CONFIG_LINUX_IO_URING
-    ctx->linux_io_uring = NULL;
+#ifdef CONFIG_LINUX_AIO
+    ctx->linux_aio = NULL;
 #endif
 
     ctx->thread_pool = NULL;
@@ -487,8 +606,10 @@ AioContext *aio_context_new(Error **errp)
     timerlistgroup_init(&ctx->tlg, aio_timerlist_notify, ctx);
 
     ctx->poll_max_ns = 0;
+    ctx->poll_ns = 0;
     ctx->poll_grow = 0;
     ctx->poll_shrink = 0;
+    ctx->poll_weight = 0;
 
     ctx->aio_max_batch = 0;
 
@@ -497,9 +618,11 @@ AioContext *aio_context_new(Error **errp)
 
     register_aiocontext(ctx);
 
+    ctx->initialized = true;
+
     return ctx;
 fail:
-    g_source_destroy(&ctx->source);
+    g_source_unref(&ctx->source);
     return NULL;
 }
 
@@ -516,6 +639,10 @@ void aio_co_schedule(AioContext *ctx, Coroutine *co)
         abort();
     }
 
+    /* The coroutine might run and release the last ctx reference before we
+     * invoke qemu_bh_schedule().  Take a reference to keep ctx alive until
+     * we're done.
+     */
     aio_context_ref(ctx);
 
     QSLIST_INSERT_HEAD_ATOMIC(&ctx->scheduled_coroutines,
@@ -545,6 +672,11 @@ void coroutine_fn aio_co_reschedule_self(AioContext *new_ctx)
             .co = qemu_coroutine_self(),
             .new_ctx = new_ctx,
         };
+        /*
+         * We can't directly schedule the coroutine in the target context
+         * because this would be racy: The other thread could try to enter the
+         * coroutine before it has yielded in this one.
+         */
         aio_bh_schedule_oneshot(old_ctx, aio_co_reschedule_self_bh, &data);
         qemu_coroutine_yield();
     }
@@ -554,6 +686,9 @@ void aio_co_wake(Coroutine *co)
 {
     AioContext *ctx;
 
+    /* Read coroutine before co->ctx.  Matches smp_wmb in
+     * qemu_coroutine_enter.
+     */
     smp_read_barrier_depends();
     ctx = qatomic_read(&co->ctx);
 
@@ -595,6 +730,7 @@ AioContext *qemu_get_current_aio_context(void)
         return ctx;
     }
     if (bql_locked()) {
+        /* Possibly in a vCPU thread.  */
         return qemu_get_aio_context();
     }
     return NULL;
@@ -602,6 +738,7 @@ AioContext *qemu_get_current_aio_context(void)
 
 void qemu_set_current_aio_context(AioContext *ctx)
 {
+    assert(!get_my_aiocontext());
     set_my_aiocontext(ctx);
 }
 

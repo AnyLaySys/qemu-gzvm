@@ -38,6 +38,7 @@
 #include "standard-headers/linux/virtio_ids.h"
 #include "standard-headers/linux/virtio_config.h"
 
+/* The feature bitmap for virtio vsock */
 #define VIRTIO_VSOCK_F_SEQPACKET	1	/* SOCK_SEQPACKET supported */
 
 struct virtio_vsock_config {
@@ -73,22 +74,28 @@ enum virtio_vsock_type {
 enum virtio_vsock_op {
 	VIRTIO_VSOCK_OP_INVALID = 0,
 
+	/* Connect operations */
 	VIRTIO_VSOCK_OP_REQUEST = 1,
 	VIRTIO_VSOCK_OP_RESPONSE = 2,
 	VIRTIO_VSOCK_OP_RST = 3,
 	VIRTIO_VSOCK_OP_SHUTDOWN = 4,
 
+	/* To send payload */
 	VIRTIO_VSOCK_OP_RW = 5,
 
+	/* Tell the peer our credit info */
 	VIRTIO_VSOCK_OP_CREDIT_UPDATE = 6,
+	/* Request the peer to send the credit info to us */
 	VIRTIO_VSOCK_OP_CREDIT_REQUEST = 7,
 };
 
+/* VIRTIO_VSOCK_OP_SHUTDOWN flags values */
 enum virtio_vsock_shutdown {
 	VIRTIO_VSOCK_SHUTDOWN_RCV = 1,
 	VIRTIO_VSOCK_SHUTDOWN_SEND = 2,
 };
 
+/* VIRTIO_VSOCK_OP_RW flags values */
 enum virtio_vsock_rw {
 	VIRTIO_VSOCK_SEQ_EOM = 1,
 	VIRTIO_VSOCK_SEQ_EOR = 2,

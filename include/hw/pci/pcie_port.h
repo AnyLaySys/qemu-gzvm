@@ -30,8 +30,11 @@
 OBJECT_DECLARE_SIMPLE_TYPE(PCIEPort, PCIE_PORT)
 
 struct PCIEPort {
+    /*< private >*/
     PCIBridge   parent_obj;
+    /*< public >*/
 
+    /* pci express switch port */
     uint8_t     port;
 };
 
@@ -45,18 +48,22 @@ int pcie_count_ds_ports(PCIBus *bus);
 OBJECT_DECLARE_SIMPLE_TYPE(PCIESlot, PCIE_SLOT)
 
 struct PCIESlot {
+    /*< private >*/
     PCIEPort    parent_obj;
+    /*< public >*/
 
+    /* pci express switch port with slot */
     uint8_t     chassis;
     uint16_t    slot;
 
     PCIExpLinkSpeed speed;
     PCIExpLinkWidth width;
+    bool flitmode;
 
-    bool        disable_acs;
-
+    /* Indicates whether any type of hot-plug is allowed on the slot */
     bool        hotplug;
 
+    /* broken ACPI hotplug compat knob to preserve 6.1 ABI intact */
     bool        hide_native_hotplug_cap;
 
     QLIST_ENTRY(PCIESlot) next;

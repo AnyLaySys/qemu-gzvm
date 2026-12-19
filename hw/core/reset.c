@@ -25,9 +25,13 @@
 
 #include "qemu/osdep.h"
 #include "system/reset.h"
-#include "hw/resettable.h"
+#include "hw/core/resettable.h"
 #include "hw/core/resetcontainer.h"
 
+/*
+ * Return a pointer to the singleton container that holds all the Resettable
+ * items that will be reset when qemu_devices_reset() is called.
+ */
 static ResettableContainer *get_root_reset_container(void)
 {
     static ResettableContainer *root_reset_container;
@@ -39,6 +43,10 @@ static ResettableContainer *get_root_reset_container(void)
     return root_reset_container;
 }
 
+/*
+ * This is an Object which implements Resettable simply to call the
+ * callback function in the hold phase.
+ */
 #define TYPE_LEGACY_RESET "legacy-reset"
 OBJECT_DECLARE_SIMPLE_TYPE(LegacyReset, LEGACY_RESET)
 
@@ -76,7 +84,7 @@ static void legacy_reset_finalize(Object *obj)
 {
 }
 
-static void legacy_reset_class_init(ObjectClass *klass, void *data)
+static void legacy_reset_class_init(ObjectClass *klass, const void *data)
 {
     ResettableClass *rc = RESETTABLE_CLASS(klass);
 
@@ -116,6 +124,7 @@ static void find_legacy_reset_cb(Object *obj, void *opaque, ResetType type)
     LegacyReset *lr;
     FindLegacyInfo *fli = opaque;
 
+    /* Not everything in the ResettableContainer will be a LegacyReset */
     lr = LEGACY_RESET(object_dynamic_cast(obj, TYPE_LEGACY_RESET));
     if (lr && lr->func == fli->func && lr->opaque == fli->opaque) {
         fli->lr = lr;
@@ -124,6 +133,11 @@ static void find_legacy_reset_cb(Object *obj, void *opaque, ResetType type)
 
 static LegacyReset *find_legacy_reset(QEMUResetHandler *func, void *opaque)
 {
+    /*
+     * Find the LegacyReset with the specified func and opaque,
+     * by getting the ResettableContainer to call our callback for
+     * every item in it.
+     */
     ResettableContainer *rootcon = get_root_reset_container();
     ResettableClass *rc = RESETTABLE_GET_CLASS(rootcon);
     FindLegacyInfo fli;
@@ -158,5 +172,6 @@ void qemu_unregister_resettable(Object *obj)
 
 void qemu_devices_reset(ResetType type)
 {
+    /* Reset the simulation */
     resettable_reset(OBJECT(get_root_reset_container()), type);
 }

@@ -21,7 +21,6 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-
 #ifndef BLOCK_INT_H
 #define BLOCK_INT_H
 
@@ -29,5 +28,6 @@
 #include "block/block_int-io.h"
 #include "block/graph-lock.h"
 
+/* DO NOT ADD ANYTHING IN HERE. USE ONE OF THE HEADERS INCLUDED ABOVE */
 
 #endif /* BLOCK_INT_H */

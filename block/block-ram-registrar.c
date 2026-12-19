@@ -40,6 +40,10 @@ void blk_ram_registrar_init(BlockRAMRegistrar *r, BlockBackend *blk)
         .ram_block_added = ram_block_added,
         .ram_block_removed = ram_block_removed,
 
+        /*
+         * .ram_block_resized() is not necessary because we use the max_size
+         * value that does not change across resize.
+         */
     };
     r->ok = true;
 

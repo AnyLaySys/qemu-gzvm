@@ -18,7 +18,6 @@ typedef int32_t  __s32;
 typedef int64_t  __s64;
 #endif
 
-
 #ifndef FIELD_PREP
 #define __LOW32(x) ((uint32_t)(x))
 #define __CTZ(x) (__builtin_ctzll(x))

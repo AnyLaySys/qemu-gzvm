@@ -15,6 +15,11 @@
 #include "qobject/qbool.h"
 #include "qobject-internal.h"
 
+/**
+ * qbool_from_bool(): Create a new QBool from a bool
+ *
+ * Return strong reference.
+ */
 QBool *qbool_from_bool(bool value)
 {
     QBool *qb;
@@ -26,16 +31,26 @@ QBool *qbool_from_bool(bool value)
     return qb;
 }
 
+/**
+ * qbool_get_bool(): Get the stored bool
+ */
 bool qbool_get_bool(const QBool *qb)
 {
     return qb->value;
 }
 
+/**
+ * qbool_is_equal(): Test whether the two QBools are equal
+ */
 bool qbool_is_equal(const QObject *x, const QObject *y)
 {
     return qobject_to(QBool, x)->value == qobject_to(QBool, y)->value;
 }
 
+/**
+ * qbool_destroy_obj(): Free all memory allocated by a
+ * QBool object
+ */
 void qbool_destroy_obj(QObject *obj)
 {
     assert(obj != NULL);

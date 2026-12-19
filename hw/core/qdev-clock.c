@@ -13,17 +13,29 @@
 
 #include "qemu/osdep.h"
 #include "qemu/error-report.h"
-#include "hw/qdev-clock.h"
-#include "hw/qdev-core.h"
+#include "hw/core/qdev-clock.h"
+#include "hw/core/qdev.h"
 #include "qapi/error.h"
 
+/*
+ * qdev_init_clocklist:
+ * Add a new clock in a device
+ */
 static NamedClockList *qdev_init_clocklist(DeviceState *dev, const char *name,
                                            bool alias, bool output, Clock *clk)
 {
     NamedClockList *ncl;
 
+    /*
+     * Clock must be added before realize() so that we can compute the
+     * clock's canonical path during device_realize().
+     */
     assert(!dev->realized);
 
+    /*
+     * The ncl structure is freed by qdev_finalize_clocklist() which will
+     * be called during @dev's device_finalize().
+     */
     ncl = g_new0(NamedClockList, 1);
     ncl->name = g_strdup(name);
     ncl->alias = alias;
@@ -36,11 +48,16 @@ static NamedClockList *qdev_init_clocklist(DeviceState *dev, const char *name,
 
 void qdev_finalize_clocklist(DeviceState *dev)
 {
+    /* called by @dev's device_finalize() */
     NamedClockList *ncl, *ncl_next;
 
     QLIST_FOREACH_SAFE(ncl, &dev->clocks, node, ncl_next) {
         QLIST_REMOVE(ncl, node);
         if (!ncl->alias) {
+            /*
+             * We kept a reference on the input clock to ensure it lives up to
+             * this point; it is used by the monitor to show the frequency.
+             */
             object_unref(OBJECT(ncl->clock));
         }
         g_free(ncl->name);
@@ -77,6 +94,7 @@ void qdev_init_clocks(DeviceState *dev, const ClockPortInitArray clocks)
 
     for (elem = &clocks[0]; elem->name != NULL; elem++) {
         Clock **clkp;
+        /* offset cannot be inside the DeviceState part */
         assert(elem->offset > sizeof(DeviceState));
         clkp = ((void *)dev) + elem->offset;
         if (elem->is_output) {
@@ -139,7 +157,14 @@ Clock *qdev_alias_clock(DeviceState *dev, const char *name,
                         DeviceState *alias_dev, const char *alias_name)
 {
     NamedClockList *ncl = qdev_get_clocklist(dev, name);
-    Clock *clk = ncl->clock;
+    Clock *clk;
+
+    if (!ncl) {
+        error_report("Can not find clock '%s' for device type '%s'",
+                     name, object_get_typename(OBJECT(dev)));
+        abort();
+    }
+    clk = ncl->clock;
 
     ncl = qdev_init_clocklist(alias_dev, alias_name, true, ncl->output, clk);
 
@@ -147,6 +172,13 @@ Clock *qdev_alias_clock(DeviceState *dev, const char *name,
                              TYPE_CLOCK,
                              (Object **) &ncl->clock,
                              NULL, OBJ_PROP_LINK_STRONG);
+    /*
+     * Since the link property has the OBJ_PROP_LINK_STRONG flag, the clk
+     * object reference count gets decremented on property deletion.
+     * However object_property_add_link does not increment it since it
+     * doesn't know the linked object. Increment it here to ensure the
+     * aliased clock stays alive during this device life-time.
+     */
     object_ref(OBJECT(clk));
 
     return clk;

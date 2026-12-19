@@ -99,12 +99,19 @@ err:
     return -1;
 }
 
+/*
+ * This is a best-effort helper for shared memory allocation, with
+ * optional sealing. The helper will do his best to allocate using
+ * memfd with sealing, but may fallback on other methods without
+ * sealing.
+ */
 void *qemu_memfd_alloc(const char *name, size_t size, unsigned int seals,
                        int *fd, Error **errp)
 {
     void *ptr;
     int mfd = qemu_memfd_create(name, size, false, 0, seals, NULL);
 
+    /* some systems have memfd without sealing */
     if (mfd == -1) {
         mfd = qemu_memfd_create(name, size, false, 0, 0, NULL);
     }
@@ -161,6 +168,12 @@ enum {
     MEMFD_TODO
 };
 
+/**
+ * qemu_memfd_alloc_check():
+ *
+ * Check if qemu_memfd_alloc() can allocate, including using a
+ * fallback implementation when host doesn't support memfd.
+ */
 bool qemu_memfd_alloc_check(void)
 {
     static int memfd_check = MEMFD_TODO;
@@ -178,6 +191,11 @@ bool qemu_memfd_alloc_check(void)
     return memfd_check == MEMFD_OK;
 }
 
+/**
+ * qemu_memfd_check():
+ *
+ * Check if host supports memfd.  Cache the answer for the common case flags=0.
+ */
 bool qemu_memfd_check(unsigned int flags)
 {
 #ifdef CONFIG_LINUX

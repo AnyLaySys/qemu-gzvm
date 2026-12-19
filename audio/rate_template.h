@@ -27,7 +27,6 @@
  * Processed signed long samples from ibuf to obuf.
  * Return number of samples processed.
  */
-
 void NAME (void *opaque, struct st_sample *ibuf, struct st_sample *obuf,
            size_t *isamp, size_t *osamp)
 {
@@ -58,6 +57,7 @@ void NAME (void *opaque, struct st_sample *ibuf, struct st_sample *obuf,
         return;
     }
 
+    /* without input samples, there's nothing to do */
     if (ibuf >= iend) {
         *osamp = 0;
         return;
@@ -67,26 +67,31 @@ void NAME (void *opaque, struct st_sample *ibuf, struct st_sample *obuf,
 
     while (true) {
 
+        /* read as many input samples so that ipos > opos */
         while (rate->ipos <= (rate->opos >> 32)) {
             ilast = *ibuf++;
             rate->ipos++;
 
+            /* See if we finished the input buffer yet */
             if (ibuf >= iend) {
                 goto the_end;
             }
         }
 
+        /* make sure that the next output sample can be written */
         if (obuf >= oend) {
             break;
         }
 
         icur = *ibuf;
 
+        /* wrap ipos and opos around long before they overflow */
         if (rate->ipos >= 0x10001) {
             rate->ipos = 1;
             rate->opos &= 0xffffffff;
         }
 
+        /* interpolate */
 #ifdef FLOAT_MIXENG
 #ifdef RECIPROCAL
         t = (rate->opos & UINT_MAX) * (1.f / UINT_MAX);
@@ -101,6 +106,7 @@ void NAME (void *opaque, struct st_sample *ibuf, struct st_sample *obuf,
         out.r = (ilast.r * ((int64_t) UINT_MAX - t) + icur.r * t) >> 32;
 #endif
 
+        /* output sample & increment position */
         OP (obuf->l, out.l);
         OP (obuf->r, out.r);
         obuf += 1;

@@ -27,63 +27,102 @@
 
 #include "chardev/char-fe.h"
 #include "monitor/monitor.h"
+#include "qapi/qapi-emit-events.h"
 #include "qapi/qapi-types-control.h"
+#include "qapi/qapi-types-qom.h"
+#include "qapi/qmp-registry.h"
+#include "qobject/json-parser.h"
 #include "qemu/readline.h"
 #include "system/iothread.h"
 
+struct MonitorClass {
+    ObjectClass parent_class;
 
-typedef struct HMPCommand {
-    const char *name;
-    const char *args_type;
-    const char *params;
-    const char *help;
-    const char *flags; /* p=preconfig */
-    void (*cmd)(Monitor *mon, const QDict *qdict);
-    HumanReadableText *(*cmd_info_hrt)(Error **errp);
-    bool coroutine;
-    struct HMPCommand *sub_table;
-    void (*command_completion)(ReadLineState *rs, int nb_args, const char *str);
-} HMPCommand;
+    /*
+     * If non-NULL, the monitor is able to send event
+     * notifications back to the client
+     */
+    void (*emit_event)(Monitor *mon, QAPIEvent event, QDict *qdict);
+    /*
+     * If non-NULL, perform any actions needed to prepare
+     * the monitor to accept further client input
+     */
+    void (*accept_input)(Monitor *mon);
+
+    /*
+     * If non-NULL and returns true, then an I/O thread
+     * is required for processing the monitor
+     */
+    bool (*requires_iothread)(const Monitor *mon);
+};
 
 struct Monitor {
-    CharBackend chr;
+    Object parent;
+    char *chardev_id;
+    CharFrontend chr;
     int suspend_cnt;            /* Needs to be accessed atomically */
-    bool skip_flush;
-    bool use_io_thread;
-
-    char *mon_cpu_path;
+    QEMUBH *accept_input_bh;    /* persistent BH for monitor_accept_input */
     QTAILQ_ENTRY(Monitor) entry;
 
+    /*
+     * The per-monitor lock. We can't access guest memory when holding
+     * the lock.
+     */
     QemuMutex mon_lock;
 
+    /*
+     * Members that are protected by the per-monitor lock
+     */
     QLIST_HEAD(, mon_fd_t) fds;
     GString *outbuf;
     guint out_watch;
     int mux_out;
-    int reset_seen;
 };
 
-struct MonitorHMP {
-    Monitor common;
-    bool use_readline;
-    ReadLineState *rs;
+struct MonitorQMPClass {
+    MonitorClass parent_class;
+};
+
+struct MonitorQMP {
+    Monitor parent_obj;
+    JSONMessageParser parser;
+    bool pretty;
+    MonitorQMPCloseAction close_action;
+    bool setup_pending; /* iothread BH has not yet set up chardev handlers */
+    bool delete_pending; /* close_action has started 'delete' process */
+    /*
+     * When a client connects, we're in capabilities negotiation mode.
+     * @commands is &qmp_cap_negotiation_commands then.  When command
+     * qmp_capabilities succeeds, we go into command mode, and
+     * @command becomes &qmp_commands.
+     */
+    const QmpCommandList *commands;
+    bool capab_offered[QMP_CAPABILITY__MAX]; /* capabilities offered */
+    bool capab[QMP_CAPABILITY__MAX];         /* offered and accepted */
+    /*
+     * Protects qmp request/response queue.
+     * Take monitor_lock first when you need both.
+     */
+    QemuMutex qmp_queue_lock;
+    /* Input queue that holds all the parsed QMP requests */
+    GQueue *qmp_requests;
 };
 
 typedef QTAILQ_HEAD(MonitorList, Monitor) MonitorList;
 extern IOThread *mon_iothread;
+extern Coroutine *qmp_dispatcher_co;
+extern bool qmp_dispatcher_co_shutdown;
+extern QmpCommandList qmp_commands, qmp_cap_negotiation_commands;
 extern QemuMutex monitor_lock;
 extern MonitorList mon_list;
 
-extern HMPCommand hmp_cmds[];
-
-void monitor_data_init(Monitor *mon, bool skip_flush, bool use_io_thread);
-void monitor_data_destroy(Monitor *mon);
+bool monitor_requires_iothread(const Monitor *mon);
 int monitor_can_read(void *opaque);
+void monitor_cancel_out_watch(Monitor *mon);
 void monitor_list_append(Monitor *mon);
 void monitor_fdsets_cleanup(void);
 
-int get_monitor_def(Monitor *mon, int64_t *pval, const char *name);
-void handle_hmp_command(MonitorHMP *mon, const char *cmdline);
-int hmp_compare_cmd(const char *name, const char *list);
+void coroutine_fn monitor_qmp_dispatcher_co(void *data);
+void qmp_dispatcher_co_wake(void);
 
 #endif

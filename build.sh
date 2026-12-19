@@ -29,7 +29,6 @@ pixmanVer="0.46.4"
 hostOs="$(uname -s | tr '[:upper:]' '[:lower:]')"
 nCpu="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 ndkPath="${ANDROID_NDK_ROOT:-$HOME/android-ndk-r30-beta2}"
-qemuRawUrl="https://gitlab.com/qemu-project/qemu/-/raw/master"
 epoxyGitUrl="https://github.com/anholt/libepoxy.git"
 libucontextGitUrl="https://github.com/kaniini/libucontext.git"
 liburingGitUrl="https://github.com/axboe/liburing.git"
@@ -540,6 +539,13 @@ buildQemu() {
     --cc="$CC"
     --cxx="$CXX"
     --target-list=aarch64-softmmu
+    --with-devices-aarch64=gzvm
+    --without-default-devices
+    --disable-tcg
+    --disable-kvm
+    --disable-nitro
+    --disable-plugins
+    --disable-rust
     --audio-drv-list=aaudio
     --disable-download
     --disable-docs
@@ -617,7 +623,7 @@ packageQemu() {
   fi
   rm -rf "$qemuDir"
   mkdir -p "$qemuLib" "$qemuFw"
-  fetch "$qemuRawUrl/pc-bios/efi-virtio.rom" "$srcDir/efi-virtio.rom"
+  cp -f "$scriptDir/pc-bios/efi-virtio.rom" "$srcDir/efi-virtio.rom"
   cp -f "$srcDir/efi-virtio.rom" "$qemuFw/efi-virtio.rom"
   "$strip" --strip-all "$qemuBinary" -o "$qemuDir/qemu-system-aarch64"
   "$strip" --strip-all "$jniBinary" -o "$qemuDir/libqemu-gzvm.so"
