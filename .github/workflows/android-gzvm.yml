@@ -41,3 +41,33 @@ jobs:
           name: android-gzvm${{ matrix.variant == 'diagnostic' && '-diagnostic' || '' }}
           path: android-gzvm.tar.gz
           retention-days: 7
+      - name: Check out native ALS
+        if: matrix.variant == 'normal'
+        uses: actions/checkout@v4
+        with:
+          repository: AnyLaySys/als
+          ref: 46a276b3d3d801d608aead61866aea2d84be9dc8
+          path: als-check
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: matrix.variant == 'normal'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Package separate ALS GZVM test app
+        if: matrix.variant == 'normal'
+        working-directory: als-check
+        run: |
+          cp -R "$RUNNER_TEMP/als/app/src/main/jniLibs" app/src/main/
+          sed -i 's/applicationId = "sui.k.als"/applicationId = "sui.k.als.gzvmtest"/' app/build.gradle.kts
+          sed -i 's/>ALS</>ALS GZVM Test</' app/src/main/res/values/strings.xml
+          bash gradlew --no-daemon :app:assembleRelease
+          unzip -p app/build/outputs/apk/release/app-release-unsigned.apk lib/arm64-v8a/libqemu-gzvm.so > "$RUNNER_TEMP/packaged.so"
+          grep -aq GZVM_PHONE_PLACEMENT "$RUNNER_TEMP/packaged.so"
+      - uses: actions/upload-artifact@v4
+        if: matrix.variant == 'normal'
+        with:
+          name: als-gzvm-test
+          path: als-check/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
