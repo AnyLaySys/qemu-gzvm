@@ -1,0 +1,38 @@
+name: Android GZVM
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev/gzvm-droidvm-20261219]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare Android toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y patchelf ninja-build gettext autoconf automake libtool libglib2.0-dev libpixman-1-dev python3-venv
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install meson packaging mako pyyaml
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          sdkmanager "ndk;29.0.14206865"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Build ARM64 executable and JNI
+        run: |
+          export alsDir="$RUNNER_TEMP/als"
+          mkdir -p "$alsDir/app/src/main"
+          sed -i 's/-mcpu=oryon-1/-march=armv8-a/g' build.sh
+          bash build.sh
+          readelf -h build/out/qemu-gzvm/qemu-system-aarch64 | grep AArch64
+          grep -aq GZVM_PHONE_PLACEMENT build/out/qemu-gzvm/qemu-system-aarch64
+          tar -czf android-gzvm.tar.gz -C build/out qemu-gzvm -C "$alsDir/app/src/main" jniLibs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-gzvm
+          path: android-gzvm.tar.gz
+          retention-days: 7
