@@ -63,7 +63,26 @@
 +			irqfd_set_irq(gzvm, irqfd->gsi, 1);
  	}
  
-@@ -307,4 +308,10 @@
+@@ -157,3 +158,18 @@
+ 		container_of(pt, struct gzvm_kernel_irqfd, pt);
++	unsigned long flags;
++	u64 cnt;
++
+ 	add_wait_queue_priority(wqh, &irqfd->wait);
++
++	/*
++	 * A signal before registration produces no wake callback. Drain
++	 * it under the same eventfd lock as irqfd_wakeup. A racing writer
++	 * that already invoked the callback leaves a zero count here.
++	 * The assigner's SRCU read section excludes shutdown.
++	 */
++	spin_lock_irqsave(&wqh->lock, flags);
++	eventfd_ctx_do_read(irqfd->eventfd, &cnt);
++	if (cnt)
++		irqfd_set_irq(irqfd->gzvm, irqfd->gsi, 1);
++	spin_unlock_irqrestore(&wqh->lock, flags);
+ }
+@@ -307,4 +323,10 @@
  		return -EINVAL;
  
 +	/* No guest EOI notification is available. Never advertise a
