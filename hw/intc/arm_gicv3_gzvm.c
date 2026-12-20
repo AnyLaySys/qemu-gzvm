@@ -68,16 +68,8 @@ static void gzvm_arm_gicv3_set_irq(void *opaque, int irq, int level)
         if (!level && !gicv3_gicd_level_test(s, irq)) {
             return;
         }
-        gicv3_gicd_level_replace(s, irq, level);
-    } else {
-        if (!level && !(cs->level & (1U << irq))) {
-            return;
-        }
-        if (level) {
-            cs->level |= (1U << irq);
-        } else {
-            cs->level &= ~(1U << irq);
-        }
+    } else if (!level && !(cs->level & (1U << irq))) {
+        return;
     }
 
     irq_level.irq = (irqtype << GZVM_IRQ_TYPE_SHIFT) |
@@ -95,6 +87,18 @@ static void gzvm_arm_gicv3_set_irq(void *opaque, int irq, int level)
     if (gzvm_vm_ioctl(GZVM_IRQ_LINE, &irq_level)) {
         gz_report("gzvm: GZVM_IRQ_LINE failed for irq=%d level=%d: %s",
                     knum, level, strerror(errno));
+        return;
+    }
+
+    /* Cache only accepted transitions. Otherwise a failed deassert
+     * suppresses the next low level while GZ still sees a high line.
+     */
+    if (irqtype == GZVM_IRQ_TYPE_SPI) {
+        gicv3_gicd_level_replace(s, irq, level);
+    } else if (level) {
+        cs->level |= (1U << irq);
+    } else {
+        cs->level &= ~(1U << irq);
     }
 }
 
