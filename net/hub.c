@@ -97,6 +97,16 @@ static bool net_hub_port_can_receive(NetClientState *nc)
     NetHubPort *src_port = DO_UPCAST(NetHubPort, nc, nc);
     NetHub *hub = src_port->hub;
 
+    /*
+     * A lone port has no downstream queue to apply backpressure or to
+     * wake the sender later. Let receive[_iov] consume the frame just
+     * like a broadcast with no listeners. Preserve backpressure when
+     * other ports exist but none can receive.
+     */
+    if (QLIST_FIRST(&hub->ports) == src_port && !QLIST_NEXT(src_port, next)) {
+        return true;
+    }
+
     QLIST_FOREACH(port, &hub->ports, next) {
         if (port == src_port) {
             continue;
