@@ -529,6 +529,9 @@ EOF
   meson install -C "$outDir/virglrenderer"
 }
 buildQemu() {
+  if [[ "${GZVM_RAMFB_DIAGNOSTIC:-0}" == 1 ]]; then
+    qemuCFlags+=" -DGZVM_RAMFB_DIAGNOSTIC"
+  fi
   export CFLAGS="$qemuCFlags"
   export CXXFLAGS="$qemuCFlags"
   export LDFLAGS="$qemuLdFlags"

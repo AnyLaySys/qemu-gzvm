@@ -155,12 +155,25 @@ static void virtio_pci_intx_update(VirtIOPCIProxy *proxy)
         return;
     }
 
-    if (proxy->intx_irqfd) {
-        return;
+    if (msix_enabled(&proxy->pci_dev)) {
+        return; /* A queued INTx update can outlive the mode switch. */
     }
 
     level = qatomic_read(&vdev->isr) & 1;
-
+    /*
+     * Keep pin state and shared-line accounting in PCI. Only bypass
+     * pci_irq_handler() when it would suppress a repeated high level.
+     * GZ consumes a pending bit on delivery, so a new completion while
+     * the pin is high can need a fresh injection. Never inject twice on
+     * the rising edge, or inject while the guest masks the pin.
+     */
+    if (level && proxy->intx_irqfd &&
+        (proxy->pci_dev.config[PCI_STATUS] & PCI_STATUS_INTERRUPT) &&
+        !(pci_get_word(proxy->pci_dev.config + PCI_COMMAND) &
+          PCI_COMMAND_INTX_DISABLE)) {
+        event_notifier_set(&proxy->intx_notifier);
+        return;
+    }
     pci_set_irq(&proxy->pci_dev, level);
 }
 
@@ -182,13 +195,7 @@ static void virtio_pci_notify(DeviceState *d, uint16_t vector)
         VirtIODevice *vdev = virtio_bus_get_device(&proxy->bus);
 #ifdef CONFIG_GZVM_AVAILABLE
         if (gzvm_enabled()) {
-            if (proxy->intx_irqfd) {
-                if ((qatomic_read(&vdev->isr) & 1) &&
-                    !(pci_get_word(proxy->pci_dev.config + PCI_COMMAND) &
-                      PCI_COMMAND_INTX_DISABLE)) {
-                    event_notifier_set(&proxy->intx_notifier);
-                }
-            } else if (!bql_locked()) {
+            if (!bql_locked()) {
                 aio_bh_schedule_oneshot(qemu_get_aio_context(),
                                         virtio_pci_intx_update_bh, proxy);
             } else {

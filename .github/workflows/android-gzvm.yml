@@ -1,0 +1,73 @@
+name: Android GZVM
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  android:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [normal, diagnostic]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare Android toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y patchelf ninja-build gettext autoconf automake libtool libglib2.0-dev libpixman-1-dev python3-venv
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install meson packaging mako pyyaml
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          curl -fL --retry 3 https://dl.google.com/android/repository/android-ndk-r29-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK_ROOT=$RUNNER_TEMP/android-ndk-r29" >> "$GITHUB_ENV"
+      - name: Build ARM64 executable and JNI
+        run: |
+          export alsDir="$RUNNER_TEMP/als"
+          mkdir -p "$alsDir/app/src/main"
+          sed -i 's/apiLevel="36"/apiLevel="35"/;s/-mcpu=oryon-1/-march=armv8-a/g' build.sh
+          GZVM_RAMFB_DIAGNOSTIC=${{ matrix.variant == 'diagnostic' && '1' || '0' }} bash build.sh
+          readelf -h build/out/qemu-gzvm/qemu-system-aarch64 | grep AArch64
+          grep -aq GZVM_PHONE_PLACEMENT build/out/qemu-gzvm/qemu-system-aarch64
+          tar -czf android-gzvm.tar.gz -C build/out qemu-gzvm -C "$alsDir/app/src/main" jniLibs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-gzvm${{ matrix.variant == 'diagnostic' && '-diagnostic' || '' }}
+          path: android-gzvm.tar.gz
+          retention-days: 7
+      - name: Check out native ALS
+        if: matrix.variant == 'normal'
+        uses: actions/checkout@v4
+        with:
+          repository: AnyLaySys/als
+          ref: 46a276b3d3d801d608aead61866aea2d84be9dc8
+          path: als-check
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: matrix.variant == 'normal'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Package separate ALS GZVM test app
+        if: matrix.variant == 'normal'
+        working-directory: als-check
+        run: |
+          cp -R "$RUNNER_TEMP/als/app/src/main/jniLibs" app/src/main/
+          sed -i 's/applicationId = "sui.k.als"/applicationId = "sui.k.als.gzvmtest"/' app/build.gradle.kts
+          sed -i 's/>ALS</>ALS GZVM Test</' app/src/main/res/values/strings.xml
+          bash gradlew --no-daemon :app:assembleRelease
+          unzip -p app/build/outputs/apk/release/app-release-unsigned.apk lib/arm64-v8a/libqemu-gzvm.so > "$RUNNER_TEMP/packaged.so"
+          grep -aq GZVM_PHONE_PLACEMENT "$RUNNER_TEMP/packaged.so"
+      - uses: actions/upload-artifact@v4
+        if: matrix.variant == 'normal'
+        with:
+          name: als-gzvm-test
+          path: als-check/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7

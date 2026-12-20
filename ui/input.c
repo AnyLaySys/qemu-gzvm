@@ -342,6 +342,13 @@ static void qemu_input_queue_sync(QemuInputEventQueueHead *queue)
     queue_count++;
 }
 
+static int64_t last_input_ms;
+
+int64_t qemu_input_last_event_ms(void)
+{
+    return last_input_ms;
+}
+
 void qemu_input_event_send_impl(QemuConsole *src, QemuInputEvent *evt)
 {
     QemuInputHandlerState *s;
@@ -353,6 +360,7 @@ void qemu_input_event_send_impl(QemuConsole *src, QemuInputEvent *evt)
     if (!s) {
         return;
     }
+    last_input_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     s->handler->event(s->dev, src, evt);
     s->events++;
 }
