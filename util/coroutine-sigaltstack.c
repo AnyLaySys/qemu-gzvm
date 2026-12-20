@@ -28,6 +28,9 @@
 #include "qemu/osdep.h"
 #include <pthread.h>
 #include "qemu/coroutine_int.h"
+#ifdef GZVM_ANDROID_LIBUCONTEXT
+#include "coroutine-android.inc.c"
+#else
 
 #ifdef CONFIG_SAFESTACK
 #error "SafeStack is not compatible with code run in alternate signal stacks"
@@ -301,3 +304,4 @@ bool qemu_in_coroutine(void)
     return s && s->current->caller;
 }
 
+#endif /* GZVM_ANDROID_LIBUCONTEXT */

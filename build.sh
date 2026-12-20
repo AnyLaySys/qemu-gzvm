@@ -48,7 +48,7 @@ strip="$toolchain/bin/llvm-strip"
 commonCFlags="-O3 -flto=thin -ffunction-sections -fdata-sections -fomit-frame-pointer -mcpu=oryon-1 -fPIC -fno-semantic-interposition -ftls-model=global-dynamic"
 libraryCFlags="$commonCFlags -DNDEBUG"
 commonLdFlags="-flto=thin -Wl,--lto-O3 -Wl,-O3 -Wl,--gc-sections -Wl,--icf=all"
-qemuCFlags="$commonCFlags -fno-unwind-tables -fno-asynchronous-unwind-tables -mbranch-protection=none -Wno-error -I$prefix/include -I$prefix/include/pixman-1"
+qemuCFlags="-DGZVM_ANDROID_LIBUCONTEXT $commonCFlags -fno-unwind-tables -fno-asynchronous-unwind-tables -mbranch-protection=none -Wno-error -I$prefix/include -I$prefix/include/pixman-1"
 qemuLdFlags="-L$prefix/lib $commonLdFlags -Wl,-s -lucontext"
 for tool in cmake curl git make meson ninja patchelf perl pkg-config python3 tar; do
   if ! command -v "$tool" >/dev/null 2>&1; then
