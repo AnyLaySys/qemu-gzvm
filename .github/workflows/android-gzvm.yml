@@ -7,6 +7,10 @@ permissions:
   contents: read
 jobs:
   android:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [normal, diagnostic]
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
@@ -28,12 +32,12 @@ jobs:
           export alsDir="$RUNNER_TEMP/als"
           mkdir -p "$alsDir/app/src/main"
           sed -i 's/apiLevel="36"/apiLevel="35"/;s/-mcpu=oryon-1/-march=armv8-a/g' build.sh
-          bash build.sh
+          GZVM_RAMFB_DIAGNOSTIC=${{ matrix.variant == 'diagnostic' && '1' || '0' }} bash build.sh
           readelf -h build/out/qemu-gzvm/qemu-system-aarch64 | grep AArch64
           grep -aq GZVM_PHONE_PLACEMENT build/out/qemu-gzvm/qemu-system-aarch64
           tar -czf android-gzvm.tar.gz -C build/out qemu-gzvm -C "$alsDir/app/src/main" jniLibs
       - uses: actions/upload-artifact@v4
         with:
-          name: android-gzvm
+          name: android-gzvm${{ matrix.variant == 'diagnostic' && '-diagnostic' || '' }}
           path: android-gzvm.tar.gz
           retention-days: 7

@@ -22,6 +22,10 @@
 #include "ui/console.h"
 #include "exec/cpu-common.h"
 
+#ifdef GZVM_RAMFB_DIAGNOSTIC
+#include "qemu/timer.h"
+#endif
+
 #define TYPE_RAMFB "ramfb"
 #define RAMFB_FORMAT 0x34325258 /* DRM_FORMAT_XRGB8888 */
 OBJECT_DECLARE_SIMPLE_TYPE(RAMFBState, RAMFB)
@@ -40,7 +44,49 @@ struct RAMFBState {
     QemuConsole *con;
     DisplaySurface *surface;
     RAMFBConfig config;
+#ifdef GZVM_RAMFB_DIAGNOSTIC
+    QEMUTimer *capture;
+    pixman_image_t *image;
+#endif
 };
+
+#ifdef GZVM_RAMFB_DIAGNOSTIC
+/* A single XRGB frame, only for an explicitly requested headless boot test. */
+static void ramfb_capture(void *opaque)
+{
+    RAMFBState *s = opaque;
+    pixman_image_t *img = s->image;
+    int width = pixman_image_get_width(img);
+    int height = pixman_image_get_height(img);
+    int fd = open("ramfb.xrgb", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+
+    if (fd >= 0) {
+        size_t bytes = (size_t)width * height * 4;
+        uint8_t *data = (uint8_t *)pixman_image_get_data(img);
+        fprintf(stderr, "ramfb capture %dx%d\n", width, height);
+        while (bytes) {
+            ssize_t n = write(fd, data, bytes);
+            if (n <= 0) {
+                break;
+            }
+            bytes -= n;
+            data += n;
+        }
+        close(fd);
+    }
+    pixman_image_unref(img);
+    s->image = NULL;
+}
+
+static void ramfb_finalize(Object *obj)
+{
+    RAMFBState *s = RAMFB(obj);
+    timer_free(s->capture);
+    if (s->image) {
+        pixman_image_unref(s->image);
+    }
+}
+#endif
 
 static void ramfb_unmap(pixman_image_t *image, void *opaque)
 {
@@ -80,6 +126,19 @@ static void ramfb_config_write(void *opaque, off_t offset, size_t len)
                                                  PIXMAN_LE_x8r8g8b8,
                                                  stride, data);
     pixman_image_set_destroy_function(s->surface->image, ramfb_unmap, NULL);
+#ifdef GZVM_RAMFB_DIAGNOSTIC
+    if (g_strcmp0(getenv("GZVM_CAPTURE_RAMFB"), "1") == 0 &&
+        width <= 3840 && height <= 2160) {
+        if (!s->capture) {
+            s->capture = timer_new_ms(QEMU_CLOCK_REALTIME, ramfb_capture, s);
+        }
+        if (s->image) {
+            pixman_image_unref(s->image);
+        }
+        s->image = pixman_image_ref(s->surface->image);
+        timer_mod(s->capture, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 20000);
+    }
+#endif
 }
 
 static void ramfb_update(void *opaque)
@@ -128,6 +187,9 @@ static const TypeInfo ramfb_info = {
     .parent = TYPE_DEVICE,
     .instance_size = sizeof(RAMFBState),
     .class_init = ramfb_class_init,
+#ifdef GZVM_RAMFB_DIAGNOSTIC
+    .instance_finalize = ramfb_finalize,
+#endif
 };
 
 static void ramfb_register_types(void)
