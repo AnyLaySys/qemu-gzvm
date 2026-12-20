@@ -2,7 +2,7 @@
 
 Set GZVM_PHONE_PLACEMENT=1 before starting an eight-vCPU GZVM with
 maxcpus=8 on the test phone only. Default off. Requires host CPUs 0–7.
-The main loop checks every 100 ms. Use the small-core boot mapping for
+The main loop waits until the next possible transition during boot and active use. It checks every 100 ms while packed or waiting for thread creation. Use the small-core boot mapping for
 60 seconds, then spread. After 170 seconds from VM start allow packing
 after 15 seconds without events delivered through QEMU UI input.
 This is an input inactivity heuristic and may throttle background work.

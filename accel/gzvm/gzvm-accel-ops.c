@@ -235,7 +235,10 @@ static void gzvm_update_placement(void *opaque)
             }
         }
         s->placement_mode = mode;
+        gz_report("gzvm: affinity mode=%d applied=8", mode);
     }
+    timer_mod(s->placement_timer, now + gzvm_next_check_ms(elapsed, inactive));
+    return;
 again:
     timer_mod(s->placement_timer, now + 100);
 }

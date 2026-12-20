@@ -14,5 +14,12 @@ int main(void)
         assert(gzvm_host_cpu(id, gzvm_placement(180000, 0)) == id);
     }
     assert(gzvm_host_cpu(8, GZ_BOOT) == -1);
+    assert(gzvm_next_check_ms(0, 0) == 60000);
+    assert(gzvm_next_check_ms(59999, 0) == 1);
+    assert(gzvm_next_check_ms(60000, 60000) == 110000);
+    assert(gzvm_next_check_ms(169999, 1) == 14999);
+    assert(gzvm_next_check_ms(170000, 14999) == 1);
+    assert(gzvm_next_check_ms(170000, 15000) == 100);
+    assert(gzvm_next_check_ms(180000, 0) == 15000);
     return 0;
 }
