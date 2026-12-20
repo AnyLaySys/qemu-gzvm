@@ -1899,6 +1899,16 @@ qemu_irq pci_allocate_irq(PCIDevice *pci_dev)
     return qemu_allocate_irq(pci_irq_handler, pci_dev, intx);
 }
 
+/* Replay a high pin without changing the shared line's assertion count. */
+void pci_reassert_intx(PCIDevice *dev)
+{
+    int pin = pci_intx(dev);
+
+    if (pin >= 0 && pci_irq_state(dev, pin) && !pci_irq_disabled(dev)) {
+        pci_change_irq_level(dev, pin, 0);
+    }
+}
+
 void pci_set_irq(PCIDevice *pci_dev, int level)
 {
     int intx = pci_intx(pci_dev);

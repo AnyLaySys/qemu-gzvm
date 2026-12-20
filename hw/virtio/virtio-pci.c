@@ -16,6 +16,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/main-loop.h"
 #include "system/gzvm.h"
 #include "system/gzvm_report.h"
 
@@ -134,6 +135,8 @@ static void virtio_pci_intx_routing_notifier(PCIDevice *pci_dev)
     PCIINTxRoute route;
 
     if (!proxy->intx_irqfd) {
+        /* A previously disabled route can become usable again. */
+        virtio_pci_intx_irqfd_setup(proxy);
         return;
     }
 
@@ -167,11 +170,18 @@ static void virtio_pci_intx_update(VirtIOPCIProxy *proxy)
      * the pin is high can need a fresh injection. Never inject twice on
      * the rising edge, or inject while the guest masks the pin.
      */
-    if (level && proxy->intx_irqfd &&
-        (proxy->pci_dev.config[PCI_STATUS] & PCI_STATUS_INTERRUPT) &&
-        !(pci_get_word(proxy->pci_dev.config + PCI_COMMAND) &
-          PCI_COMMAND_INTX_DISABLE)) {
-        event_notifier_set(&proxy->intx_notifier);
+    if (level && !pci_irq_disabled(&proxy->pci_dev) &&
+        (proxy->pci_dev.config[PCI_STATUS] & PCI_STATUS_INTERRUPT)) {
+        if (proxy->intx_irqfd) {
+            int ret = event_notifier_set(&proxy->intx_notifier);
+
+            if (!ret) {
+                return;
+            }
+            gz_report("gzvm: INTx irqfd SPI %d failed: %s",
+                      proxy->intx_gsi, strerror(-ret));
+        }
+        pci_reassert_intx(&proxy->pci_dev);
         return;
     }
     pci_set_irq(&proxy->pci_dev, level);
@@ -196,8 +206,7 @@ static void virtio_pci_notify(DeviceState *d, uint16_t vector)
 #ifdef CONFIG_GZVM_AVAILABLE
         if (gzvm_enabled()) {
             if (!bql_locked()) {
-                aio_bh_schedule_oneshot(qemu_get_aio_context(),
-                                        virtio_pci_intx_update_bh, proxy);
+                qemu_bh_schedule(proxy->intx_bh);
             } else {
                 virtio_pci_intx_update(proxy);
             }
@@ -2298,9 +2307,13 @@ static void virtio_pci_device_plugged(DeviceState *d, Error **errp)
         }
     }
 #ifdef CONFIG_GZVM_AVAILABLE
-    if (virtio_pci_intx_irqfd_setup(proxy)) {
-        pci_device_set_intx_routing_notifier(&proxy->pci_dev,
-                                            virtio_pci_intx_routing_notifier);
+    if (gzvm_enabled()) {
+        proxy->intx_bh = qemu_bh_new(virtio_pci_intx_update_bh, proxy);
+        if (gzvm_intx_irqfd_allowed() && pci_intx(&proxy->pci_dev) >= 0) {
+            pci_device_set_intx_routing_notifier(&proxy->pci_dev,
+                                                virtio_pci_intx_routing_notifier);
+            virtio_pci_intx_irqfd_setup(proxy);
+        }
     }
 #endif
 }
@@ -2313,7 +2326,9 @@ static void virtio_pci_device_unplugged(DeviceState *d)
 
     virtio_pci_stop_ioeventfd(proxy);
 #ifdef CONFIG_GZVM_AVAILABLE
-    if (proxy->intx_irqfd) {
+    if (proxy->intx_bh) {
+        qemu_bh_delete(proxy->intx_bh);
+        proxy->intx_bh = NULL;
         pci_device_set_intx_routing_notifier(&proxy->pci_dev, NULL);
         virtio_pci_intx_irqfd_teardown(proxy);
     }
@@ -2484,6 +2499,12 @@ static void virtio_pci_reset(DeviceState *qdev)
     int i;
 
     virtio_bus_reset(bus);
+#ifdef CONFIG_GZVM_AVAILABLE
+    if (proxy->intx_bh) {
+        qemu_bh_cancel(proxy->intx_bh);
+        pci_device_deassert_intx(&proxy->pci_dev);
+    }
+#endif
     msix_unuse_all_vectors(&proxy->pci_dev);
 
     memset(proxy->guest_features, 0, sizeof(proxy->guest_features));

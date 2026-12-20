@@ -147,6 +147,7 @@ struct VirtIOPCIProxy {
     VirtIOIRQFD *vector_irqfd;
     int nvqs_with_notifiers;
 #ifdef CONFIG_GZVM_AVAILABLE
+    QEMUBH *intx_bh;
     EventNotifier intx_notifier;
     int intx_gsi;
     bool intx_irqfd;
