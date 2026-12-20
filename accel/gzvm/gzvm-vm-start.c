@@ -38,10 +38,8 @@ int gzvm_start_vm(void)
             }
             registered++;
         }
-        gzvm_gic_register_irq_notifiers(notifiers, s->msi_vectors,
-                                        GZVM_MSI_SPI_BASE);
-        g_free(notifiers);
-        gz_report("%d/%u virtio IRQFDs created OK", registered,
+        s->msi_notifiers = notifiers;
+        gz_report("%d/%u MSI IRQFDs registered", registered,
                   s->msi_vectors);
     }
 

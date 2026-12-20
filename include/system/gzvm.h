@@ -34,8 +34,6 @@ bool gzvm_intx_irqfd_allowed(void);
 
 int gzvm_add_irqfd(EventNotifier *n, EventNotifier *rn, int gsi);
 int gzvm_remove_irqfd(EventNotifier *n, int gsi);
-void gzvm_gic_register_irq_notifiers(EventNotifier *notifiers,
-                                     int count, int base_spi);
 
 int gzvm_arm_set_dtb(uint64_t dtb_start, uint64_t dtb_size);
 void gzvm_set_gic_bases(uint64_t dist_base, uint64_t redist_base,

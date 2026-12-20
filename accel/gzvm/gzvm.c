@@ -42,8 +42,15 @@ void gzvm_embedded_cleanup(void)
     }
     if (s->slots)
         gzvm_cleanup_mem_state();
-    if (s->vmfd >= 0) close(s->vmfd);
-    if (s->fd >= 0) close(s->fd);
+    gzvm_cleanup_msi_irqfds(s);
+    if (s->vmfd >= 0) {
+        close(s->vmfd);
+        s->vmfd = -1;
+    }
+    if (s->fd >= 0) {
+        close(s->fd);
+        s->fd = -1;
+    }
     if (unlock) bql_unlock();
 }
 

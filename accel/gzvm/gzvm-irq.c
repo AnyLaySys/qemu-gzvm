@@ -116,6 +116,28 @@ int gzvm_remove_irqfd(EventNotifier *n, int gsi)
     return gzvm_vm_ioctl(GZVM_IRQFD, &irqfd);
 }
 
+void gzvm_cleanup_msi_irqfds(GZVMState *s)
+{
+    if (!s->msi_notifiers) {
+        return;
+    }
+
+    for (uint32_t i = 0; i < s->msi_vectors; i++) {
+        EventNotifier *n = &s->msi_notifiers[i];
+        unsigned spi = GZVM_MSI_SPI_BASE + i;
+
+        if (!event_notifier_initialized(n)) {
+            continue;
+        }
+        if (s->vmfd >= 0 && gzvm_remove_irqfd(n, spi) < 0) {
+            gz_report("gzvm: deassign MSI SPI %u failed: %s",
+                      spi, strerror(errno));
+        }
+        event_notifier_cleanup(n);
+    }
+    g_clear_pointer(&s->msi_notifiers, g_free);
+}
+
 MemoryListener gzvm_ioeventfd_listener = {
     .name = "gzvm-ioeventfd",
     .eventfd_add = gzvm_mem_ioeventfd_add,

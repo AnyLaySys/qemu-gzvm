@@ -24,6 +24,7 @@ int gzvm_init_vcpu(CPUState *cpu);
 void gzvm_init_vcpu_sigsegv(void);
 void gzvm_signal_update_regions(GZVMState *s);
 void gzvm_cleanup_mem_state(void);
+void gzvm_cleanup_msi_irqfds(GZVMState *s);
 int gzvm_dev_ioctl(GZVMState *s, int type, void *arg);
 void gzvm_ioctl_set_state(GZVMState *s);
 

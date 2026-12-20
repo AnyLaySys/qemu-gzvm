@@ -20,7 +20,6 @@
 #include "gicv3_internal.h"
 #include "qom/object.h"
 #include "target/arm/cpregs.h"
-#include "qemu/event_notifier.h"
 #include "qemu/thread.h"
 #include "qemu/lockable.h"
 
@@ -36,32 +35,7 @@ typedef struct GZVMARMGICv3Class GZVMARMGICv3Class;
 DECLARE_OBJ_CHECKERS(GICv3State, GZVMARMGICv3Class,
                      GZVM_ARM_GICV3, TYPE_GZVM_ARM_GICV3)
 
-static EventNotifier *irq_notify;
-static int irq_notify_count;
 static QemuMutex gzvm_irq_level_lock;
-
-void gzvm_gic_register_irq_notifiers(EventNotifier *notifiers,
-                                     int count, int base_spi)
-{
-    int total = base_spi + count;
-    int i;
-
-    if (!irq_notify || irq_notify_count < total) {
-        EventNotifier *old = irq_notify;
-        int old_count = irq_notify_count;
-
-        irq_notify = g_new0(EventNotifier, total);
-        if (old && old_count > 0) {
-            memcpy(irq_notify, old, old_count * sizeof(EventNotifier));
-            g_free(old);
-        }
-        irq_notify_count = total;
-    }
-
-    for (i = 0; i < count; i++) {
-        irq_notify[base_spi + i] = notifiers[i];
-    }
-}
 
 static void gzvm_arm_gicv3_set_irq(void *opaque, int irq, int level)
 {
@@ -71,12 +45,6 @@ static void gzvm_arm_gicv3_set_irq(void *opaque, int irq, int level)
     int irqtype;
     int cpu;
     int knum;
-
-    if (level && irq_notify && irq >= GZVM_MSI_SPI_BASE &&
-        irq < irq_notify_count && irq_notify[irq].initialized) {
-        event_notifier_set(&irq_notify[irq]);
-        return;
-    }
 
     if (irq < (int)(s->num_irq - GIC_INTERNAL)) {
         irqtype = GZVM_IRQ_TYPE_SPI;
@@ -189,8 +157,6 @@ static void gzvm_arm_gicv3_realize(DeviceState *dev, Error **errp)
     }
 
     qemu_mutex_init(&gzvm_irq_level_lock);
-    irq_notify = NULL;
-    irq_notify_count = 0;
 
     gicv3_init_irqs_and_mmio(s, gzvm_arm_gicv3_set_irq, gzvm_gicv3_ops);
 }

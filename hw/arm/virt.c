@@ -1523,6 +1523,7 @@ static void gzvm_v2m_write(void *opaque, hwaddr offset, uint64_t value,
                            unsigned size)
 {
     GZVMV2MState *s = opaque;
+    GZVMState *gz = GZVM_STATE(current_accel());
     int spi;
 
     if (offset != V2M_MSI_SETSPI_NS) {
@@ -1530,9 +1531,16 @@ static void gzvm_v2m_write(void *opaque, hwaddr offset, uint64_t value,
     }
 
     spi = (int)(value & 0x3ff) - GIC_INTERNAL;
-    if (!gzvm_msi_contains(spi, GZVM_MSI_SPI_BASE,
-                           GZVM_STATE(current_accel())->msi_vectors)) {
+    if (!gzvm_msi_contains(spi, GZVM_MSI_SPI_BASE, gz->msi_vectors)) {
         return;
+    }
+    /* Only doorbell writes are MSI events. Keep wired SPIs on IRQ_LINE. */
+    if (gz->msi_notifiers) {
+        EventNotifier *n = &gz->msi_notifiers[spi - GZVM_MSI_SPI_BASE];
+
+        if (event_notifier_initialized(n) && event_notifier_set(n) == 0) {
+            return;
+        }
     }
     qemu_set_irq(qdev_get_gpio_in(s->gic, spi), 1);
 }

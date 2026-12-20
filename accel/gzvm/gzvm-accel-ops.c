@@ -120,6 +120,7 @@ static void gzvm_accel_instance_finalize(Object *obj)
     if (s->placement_timer) {
         timer_free(s->placement_timer);
     }
+    gzvm_cleanup_msi_irqfds(s);
     if (s->fd >= 0) {
         close(s->fd);
     }
