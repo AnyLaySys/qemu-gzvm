@@ -62,8 +62,8 @@ for the JNI methods and return values.
 - GZ forwards stage-2 MMIO faults only below `0x10000000`. The machine
   keeps PCI ECAM at `0x0f000000` and 32-bit PCI MMIO at `0x0b000000`,
   with the high ECAM, high MMIO and high redistributor windows disabled.
-- GZ has no ITS, so there are no LPIs. MSI uses a GICv2m frame with up
-  to 48 SPIs.
+- GZ has no ITS, so there are no LPIs. MSI uses a GICv2m frame with a
+  shared pool of up to 64 SPIs (26 with legacy SMMUv3).
 - `VIRTIO_RING_F_EVENT_IDX` is not offered by default. The guest can
   read a stale index and stop kicking a queue; the hang appears at four
   or more vCPUs. Set `GZVM_EVENT_IDX=on` only when debugging this.
@@ -71,6 +71,7 @@ for the JNI methods and return values.
 
 ## Docs
 
+- [GZVM limitations and device observations (简体中文)](docs/gzvm-limitations.md)
 - [Build](docs/building.md)
 - [Runtime](docs/runtime.md)
 - [Architecture](docs/architecture.md)
