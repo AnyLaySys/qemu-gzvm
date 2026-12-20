@@ -88,3 +88,15 @@ qemu-system-aarch64 -M virt -accel gzvm -cpu host -m 4096 -smp 8
 | `GZVM_INTX_IRQFD=off` | virtio-pci INTx 改走 `GZVM_IRQ_LINE`，不用 irqfd。仅用于排查；可靠路径是 irqfd。 |
 
 这两个变量在每个进程中只读取一次。
+
+### Windows 11 ARM64 真机启动
+
+在 MT6991 上，使用带 Win26100 兼容支持的 QEMU 固件、8 核和 4096 MiB，
+通过 `QEMU=./qemu-system-aarch64 sh scripts/gzvm-win11-arm64.sh qre.fd virtual.raw fw`
+运行无界面测试。第二个参数必须是独占使用的 raw 盘或 raw 导出，禁止直接传入 qcow2。
+脚本没有配置交互输入，建议使用独立的临时写入层。诊断版可在新的工作目录设置
+`GZVM_CAPTURE_RAMFB=1 GZVM_RAMFB_SECONDS=125`，已有 ramfb.xrgb 不会被覆盖。
+
+在测试的 Windows 26100 镜像上，现代单队列 virtio-blk-pci 使用默认 INTx irqfd
+时停在内核交接附近，改用 GZVM_INTX_IRQFD=off 后观察到桌面。
+这是该配置的兼容措施，尚未定位中断丢失的具体环节。其他客户机仍使用原默认值。

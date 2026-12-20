@@ -106,3 +106,16 @@ on the tag and message text, not on the colour prefix.
 | `GZVM_INTX_IRQFD=off` | Use `GZVM_IRQ_LINE` for virtio-pci INTx instead of an irqfd. Diagnostic fallback; the irqfd path is the reliable one. |
 
 Both variables are read once per process.
+
+### Windows 11 ARM64 on MT6991
+
+Run `QEMU=./qemu-system-aarch64 sh scripts/gzvm-win11-arm64.sh qre.fd virtual.raw fw`
+with Win26100-compatible QEMU firmware and an exclusive disposable raw disk or
+raw export. Never pass a qcow2 file directly. This headless 8-vCPU, 4-GiB test
+profile has no input devices. In a diagnostic build, export GZVM_CAPTURE_RAMFB=1
+and GZVM_RAMFB_SECONDS=125 in a directory without an existing ramfb.xrgb.
+
+On the tested 26100 guest, modern single-queue virtio-blk-pci stalled around
+kernel handoff with default INTx irqfd. GZVM_INTX_IRQFD=off reached the desktop.
+The underlying interrupt failure is still unconfirmed. The workaround is scoped
+to this launcher and leaves defaults for other guests intact.
