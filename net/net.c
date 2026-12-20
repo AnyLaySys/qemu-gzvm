@@ -1932,6 +1932,8 @@ static int net_param_nic(void *dummy, QemuOpts *opts, Error **errp)
 
     ni = &nd_table[idx];
     memset(ni, 0, sizeof(*ni));
+    /* -nic has no vectors option. Leave the device default intact. */
+    ni->nvectors = DEV_NVECTORS_UNSPECIFIED;
     ni->model = qemu_opt_get_del(opts, "model");
 
     if (is_nic_model_help_option(ni->model)) {

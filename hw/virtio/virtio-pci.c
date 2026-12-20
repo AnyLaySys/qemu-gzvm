@@ -172,6 +172,7 @@ static void virtio_pci_intx_update(VirtIOPCIProxy *proxy)
      */
     if (level && !pci_irq_disabled(&proxy->pci_dev) &&
         (proxy->pci_dev.config[PCI_STATUS] & PCI_STATUS_INTERRUPT)) {
+        trace_virtio_pci_intx(vdev, level, true, proxy->intx_irqfd);
         if (proxy->intx_irqfd) {
             int ret = event_notifier_set(&proxy->intx_notifier);
 
@@ -184,6 +185,7 @@ static void virtio_pci_intx_update(VirtIOPCIProxy *proxy)
         pci_reassert_intx(&proxy->pci_dev);
         return;
     }
+    trace_virtio_pci_intx(vdev, level, false, false);
     pci_set_irq(&proxy->pci_dev, level);
 }
 
@@ -681,6 +683,7 @@ static uint32_t virtio_ioport_read(VirtIOPCIProxy *proxy, uint32_t addr)
     case VIRTIO_PCI_ISR:
         /* reading from the ISR also clears it. */
         ret = qatomic_xchg(&vdev->isr, 0);
+        trace_virtio_pci_isr_clear(vdev, ret);
         pci_irq_deassert(&proxy->pci_dev);
         break;
     case VIRTIO_MSI_CONFIG_VECTOR:
@@ -1930,6 +1933,7 @@ static uint64_t virtio_pci_isr_read(void *opaque, hwaddr addr,
     }
 
     val = qatomic_xchg(&vdev->isr, 0);
+    trace_virtio_pci_isr_clear(vdev, val);
     pci_irq_deassert(&proxy->pci_dev);
     return val;
 }
