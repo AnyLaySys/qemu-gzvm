@@ -29,6 +29,9 @@ pixmanVer="0.46.4"
 hostOs="$(uname -s | tr '[:upper:]' '[:lower:]')"
 nCpu="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 ndkPath="${ANDROID_NDK_ROOT:-$HOME/android-ndk-r30-beta2}"
+if [[ -z "${ANDROID_NDK_ROOT:-}" && -d "${ANDROID_HOME:-}/ndk/30.0.15729638" ]]; then
+  ndkPath="$ANDROID_HOME/ndk/30.0.15729638"
+fi
 epoxyGitUrl="https://github.com/anholt/libepoxy.git"
 libucontextGitUrl="https://github.com/kaniini/libucontext.git"
 liburingGitUrl="https://github.com/axboe/liburing.git"
@@ -278,6 +281,26 @@ buildLibffi() {
   make -j"$nCpu"
   make install
   popd
+}
+buildZstd() {
+  local archive="$srcDir/zstd-1.5.7.tar.gz"
+  fetch "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz" "$archive"
+  python3 - "$archive" <<'CHECK'
+import hashlib, pathlib, sys
+if hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() != "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3":
+    sys.exit("Invalid zstd archive")
+CHECK
+  tar -C "$srcDir" -xzf "$archive"
+  cmake -G Ninja -S "$srcDir/zstd-1.5.7/build/cmake" -B "$outDir/zstd" \
+    -DCMAKE_TOOLCHAIN_FILE="$ndkPath/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI="$cmakeAbi" -DANDROID_PLATFORM="android-$apiLevel" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
+    -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_TESTS=OFF -DZSTD_BUILD_SHARED=OFF \
+    -DZSTD_BUILD_STATIC=ON -DZSTD_MULTITHREAD_SUPPORT=OFF
+  cmake --build "$outDir/zstd" -j "$nCpu"
+  cmake --install "$outDir/zstd"
+  test -s "$prefix/lib/pkgconfig/libzstd.pc"
 }
 buildPcre2() {
   if [ -f "$prefix/lib/libpcre2-8.so" ]; then
@@ -597,7 +620,7 @@ buildQemu() {
     -Dvvfat=disabled
     -Dqed=disabled
     -Dparallels=disabled
-    -Dzstd=disabled
+    -Dzstd=enabled
     -Dl2tpv3=disabled
     -Dattr=disabled
     -Dxkbcommon=disabled
@@ -644,6 +667,7 @@ mkdir -p "$buildDir" "$srcDir" "$outDir" "$prefix"
 fetchSources
 buildLibffi
 buildPcre2
+buildZstd
 buildGlib
 buildPixman
 buildLibucontext
