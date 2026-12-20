@@ -27,7 +27,7 @@ jobs:
         run: |
           export alsDir="$RUNNER_TEMP/als"
           mkdir -p "$alsDir/app/src/main"
-          sed -i 's/-mcpu=oryon-1/-march=armv8-a/g' build.sh
+          sed -i 's/apiLevel="36"/apiLevel="35"/;s/-mcpu=oryon-1/-march=armv8-a/g' build.sh
           bash build.sh
           readelf -h build/out/qemu-gzvm/qemu-system-aarch64 | grep AArch64
           grep -aq GZVM_PHONE_PLACEMENT build/out/qemu-gzvm/qemu-system-aarch64
