@@ -1,0 +1,76 @@
+--- a/gzvm_vm.c
++++ b/gzvm_vm.c
+@@ -172,6 +172,12 @@
+ 			    u32 irq, bool level)
+ {
+-	gzvm_vcpu_wakeup_all(gzvm);
+-	return gzvm_arch_inject_irq(gzvm, vcpu_idx, irq, level);
++	int ret = gzvm_arch_inject_irq(gzvm, vcpu_idx, irq, level);
++
++	/* Publish the interrupt before waking idle targets. SPI routing
++	 * belongs to GZ, so the host cannot select a single recipient.
++	 */
++	if (!ret && level)
++		gzvm_vcpu_wakeup_all(gzvm);
++	return ret;
+ }
+ 
+--- a/gzvm_vcpu.c
++++ b/gzvm_vcpu.c
+@@ -26,5 +26,5 @@
+ 	for (int i = 0; i < GZVM_MAX_VCPUS; i++) {
+ 		if (gzvm->vcpus[i]) {
+-			gzvm->vcpus[i]->idle_events.virtio_irq += 1;
++			xchg(&gzvm->vcpus[i]->idle_events.virtio_irq, 1U);
+ 			rcuwait_wake_up(&gzvm->vcpus[i]->wait);
+ 		}
+@@ -38,5 +38,7 @@
+ 	vcpu = container_of(hrt, struct gzvm_vcpu, gzvm_vtimer);
+ 
+-	gzvm_vcpu_wakeup_all(vcpu->gzvm);
++	/* A private timer deadline belongs to this vCPU alone. */
++	xchg(&vcpu->idle_events.vtimer_irq, 1U);
++	rcuwait_wake_up(&vcpu->wait);
+ 
+ 	return HRTIMER_NORESTART;
+--- a/gzvm_exception.c
++++ b/gzvm_exception.c
+@@ -71,12 +71,10 @@
+ 	while (true) {
+ 		set_current_state(TASK_INTERRUPTIBLE);
+-		if (vcpu->idle_events.virtio_irq) {
+-			vcpu->idle_events.virtio_irq = 0;
++		/* Consume both hints atomically per flag. A concurrent wake
++		 * must remain pending if it comes after the exchange.
++		 */
++		if (xchg(&vcpu->idle_events.virtio_irq, 0U) |
++		    xchg(&vcpu->idle_events.vtimer_irq, 0U))
+ 			break;
+-		}
+-		if (vcpu->idle_events.vtimer_irq) {
+-			vcpu->idle_events.vtimer_irq = 0;
+-			break;
+-		}
+ 		if (signal_pending(current))
+ 			break;
+--- a/gzvm_irqfd.c
++++ b/gzvm_irqfd.c
+@@ -129,5 +129,6 @@
+ 		eventfd_ctx_do_read(irqfd->eventfd, &cnt);
+ 		/* gzvm's irq injection is not blocked, don't need workq */
+-		irqfd_set_irq(gzvm, irqfd->gsi, 1);
++		if (cnt)
++			irqfd_set_irq(gzvm, irqfd->gsi, 1);
+ 	}
+ 
+@@ -307,4 +308,10 @@
+ 		return -EINVAL;
+ 
++	/* No guest EOI notification is available. Never advertise a
++	 * resamplefd registration that cannot signal the caller.
++	 */
++	if (args->flags & GZVM_IRQFD_FLAG_RESAMPLE)
++		return -EOPNOTSUPP;
++
+ 	if (args->flags & GZVM_IRQFD_FLAG_DEASSIGN)
+ 		return gzvm_irqfd_deassign(gzvm, args);
