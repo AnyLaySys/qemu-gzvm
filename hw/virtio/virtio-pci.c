@@ -85,15 +85,9 @@ static inline VirtIOPCIProxy *to_virtio_pci_proxy_fast(DeviceState *d)
  * state and no de-duplication anywhere between the device model and the
  * hypervisor.  That is the semantics the code below emulates by hand.
  *
- * It also takes the BQL off the interrupt path.  The driver injects inline from
- * the eventfd wake-up instead of bouncing through a workqueue, so a virtio-blk
- * completion in its iothread can signal the notifier directly and nothing is
- * left that needs main-loop serialisation.
- *
- * ISR still has to be maintained, and still is: the guest reads it through an
- * MMIO trap that QEMU answers rather than out of shared memory, so it stays
- * authoritative and none of the visibility problems that forced
- * VIRTIO_RING_F_EVENT_IDX out apply to it.
+ * Use irqfd for repeated assertions only. The initial edge needs PCI
+ * bookkeeping even when masked, so the guest sees PCI_STATUS_INTERRUPT
+ * and PCI_COMMAND unmask can deliver a pending interrupt.
  *
  * If setup fails for any reason -- including GZVM_INTX_IRQFD=off -- intx_irqfd
  * stays false and the pci_set_irq() path below is used unchanged.
@@ -203,41 +197,25 @@ static void virtio_pci_intx_update(VirtIOPCIProxy *proxy)
         return;
     }
 
-    /*
-     * With an irqfd there is no level to re-derive: QEMU's INTx line was never
-     * raised, so there is nothing to hold or drop.  virtio_pci_isr_read()'s
-     * pci_irq_deassert() is a no-op for the same reason.
-     */
-    if (proxy->intx_irqfd) {
-        return;
+    if (msix_enabled(&proxy->pci_dev)) {
+        return; /* A queued INTx update can outlive the mode switch. */
     }
 
     level = qatomic_read(&vdev->isr) & 1;
-
     /*
-     * Under gzvm this is only reached when the irqfd could not be set up --
-     * GZVM_INTX_IRQFD=off, or a bind failure -- and it is a comparison baseline
-     * rather than a working fallback.  gzvm's controller consumes a pending bit
-     * instead of holding a level it can re-present from, and pci_irq_handler()
-     * de-duplicates in both directions: it returns before pci_change_irq_level()
-     * when the level it is handed matches the level it recorded, so a fresh
-     * assertion from a device that already holds INTx high never reaches the
-     * controller.  The losing interleaving sits inside one guest handler:
-     *
-     *   1. completion       -> isr = 1, pci_set_irq(1): 0->1, INTID goes pending
-     *   2. guest reads ISR  -> isr = 0, pci_irq_deassert(): 1->0
-     *   3. completion       -> isr = 1, pci_set_irq(1): 0->1, pending again
-     *   4. guest EOIs       -> the pending bit from 3 is consumed
-     *   5. completion       -> isr is already 1, so pci_set_irq(1) is swallowed
-     *
-     * After 5 the device holds a level-triggered line high with work in the used
-     * ring and no way to re-present the interrupt, so it stops answering for
-     * good.  Widening the window between 2 and 4 is what makes this scale with
-     * -smp: the guest reports no hung tasks and no RCU stalls, every vCPU simply
-     * goes idle in WFI and stays there -- eight vCPU threads in
-     * gzvm_handle_guest_idle() with the main loop parked in ppoll().  That is
-     * the -smp 8 systemd hang, and the irqfd path above is the fix for it.
+     * Keep pin state and shared-line accounting in PCI. Only bypass
+     * pci_irq_handler() when it would suppress a repeated high level.
+     * GZ consumes a pending bit on delivery, so a new completion while
+     * the pin is high can need a fresh injection. Never inject twice on
+     * the rising edge, or inject while the guest masks the pin.
      */
+    if (level && proxy->intx_irqfd &&
+        (proxy->pci_dev.config[PCI_STATUS] & PCI_STATUS_INTERRUPT) &&
+        !(pci_get_word(proxy->pci_dev.config + PCI_COMMAND) &
+          PCI_COMMAND_INTX_DISABLE)) {
+        event_notifier_set(&proxy->intx_notifier);
+        return;
+    }
     pci_set_irq(&proxy->pci_dev, level);
 }
 
@@ -256,62 +234,8 @@ static void virtio_pci_notify(DeviceState *d, uint16_t vector)
         }
     } else {
         /*
-         * Signalling an eventfd is atomic, so the irqfd path can run straight
-         * from an iothread with no BQL and no bottom half.  virtio_notify() has
-         * already set ISR before calling us, so the injection cannot outrun the
-         * state the guest will read.
-         *
-         * INTX_DISABLE has to be checked here because the irqfd bypasses
-         * pci_irq_handler(), which is where that check normally lives.  The read
-         * is unlocked, and racing it against a guest write to PCI_COMMAND at
-         * worst injects one interrupt that the guest then dismisses as spurious
-         * after finding ISR clear.
-         */
-        if (proxy->intx_irqfd) {
-            if (!(pci_get_word(proxy->pci_dev.config + PCI_COMMAND) &
-                  PCI_COMMAND_INTX_DISABLE)) {
-                event_notifier_set(&proxy->intx_notifier);
-            }
-            return;
-        }
-
-        /*
-         * The INTx path mutates state that is not thread safe, and it can be
-         * entered without the BQL.  A virtio-blk completion runs in its
-         * iothread and arrives here as virtio_notify() -> virtio_pci_notify();
-         * upstream normally does not care because a device with MSI-X routes
-         * completions through an irqfd instead, but MSI-X is not always
-         * available.  Under gzvm it never is: there is no ITS, so
-         * msi_nonbroken stays false, msix_init() fails with -ENOTSUP and every
-         * virtio-pci device falls back to a shared level-triggered INTx line.
-         *
-         * pci_set_irq() -> pci_irq_handler() then does an unlocked
-         * test-then-set of its own,
-         *
-         *     change = level - pci_irq_state(pci_dev, irq_num);
-         *     if (!change) return;
-         *     pci_set_irq_state(pci_dev, irq_num, level);
-         *
-         * followed by pci_change_irq_level(), which does a non-atomic
-         * bus->irq_count[irq_num] += change and asserts the line on the count
-         * being non-zero.  Race that against a vCPU thread deasserting the
-         * same line from its ISR read (virtio_pci_isr_read() clears ISR and
-         * lowers INTx under the BQL) and a transition is lost.  On a
-         * level-triggered line a lost 0->1 is terminal rather than a hiccup:
-         * the line stays low with work still in the used ring and no further
-         * edge ever comes, so the disk stops answering.  That shows up in the
-         * guest as tasks blocked on I/O forever -- jbd2, ext4lazyinit, or the
-         * initramfs waiting on a root device that never appears -- and it gets
-         * likelier the more vCPUs there are to race with.
-         *
-         * So do the level change from a thread that holds the BQL.  Deferring
-         * to a main-loop bottom half rather than taking the BQL here is
-         * deliberate: bdrv_drained_begin() runs in the main thread holding the
-         * BQL while it waits for in-flight requests to settle, so an iothread
-         * that blocks on bql_lock() inside a completion would deadlock against
-         * it.  The BH cannot deadlock and coalesces naturally, and because it
-         * re-reads ISR rather than capturing a level, whatever it finally
-         * writes still matches the device state at the time it runs.
+         * Serialize the pin and mask check with ISR reads and config
+         * writes. Do not block an IOThread on a draining main loop.
          */
         if (!bql_locked()) {
             aio_bh_schedule_oneshot(qemu_get_aio_context(),
