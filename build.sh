@@ -592,7 +592,7 @@ buildQemu() {
     --disable-slirp
     --enable-fdt=internal
     --enable-pixman
-    -Dtools=disabled
+    -Dtools=enabled
     -Doptimization=3
     -Ddebug=false
     -Db_ndebug=false
@@ -609,17 +609,17 @@ buildQemu() {
     -Dxen_pci_passthrough=disabled
     -Dmultiprocess=disabled
     -Dreplication=disabled
-    -Dbochs=disabled
-    -Dcloop=disabled
-    -Ddmg=disabled
-    -Dqcow1=disabled
-    -Dvdi=disabled
-    -Dvhdx=disabled
-    -Dvmdk=disabled
-    -Dvpc=disabled
-    -Dvvfat=disabled
-    -Dqed=disabled
-    -Dparallels=disabled
+    -Dbochs=enabled
+    -Dcloop=enabled
+    -Ddmg=enabled
+    -Dqcow1=enabled
+    -Dvdi=enabled
+    -Dvhdx=enabled
+    -Dvmdk=enabled
+    -Dvpc=enabled
+    -Dvvfat=enabled
+    -Dqed=enabled
+    -Dparallels=enabled
     -Dzstd=enabled
     -Dl2tpv3=disabled
     -Dattr=disabled
@@ -638,7 +638,7 @@ buildQemu() {
   if [ ! -x "$mesonBin" ]; then
     mesonBin="$(command -v meson)"
   fi
-  "$mesonBin" compile -C "$qemuBuild" qemu-system-aarch64 qemu-gzvm -j"$nCpu"
+  "$mesonBin" compile -C "$qemuBuild" qemu-system-aarch64 qemu-gzvm qemu-img qemu-io -j"$nCpu"
 }
 packageQemu() {
   local qemuBinary="$qemuBuild/qemu-system-aarch64"
@@ -649,17 +649,23 @@ packageQemu() {
   fi
   rm -rf "$qemuDir"
   mkdir -p "$qemuLib" "$qemuFw"
-  cp -f "$scriptDir/pc-bios/efi-virtio.rom" "$srcDir/efi-virtio.rom"
-  cp -f "$srcDir/efi-virtio.rom" "$qemuFw/efi-virtio.rom"
+  cp -f "$scriptDir"/pc-bios/efi-{virtio,e1000,e1000e}.rom "$qemuFw/"
   "$strip" --strip-all "$qemuBinary" -o "$qemuDir/qemu-system-aarch64"
   "$strip" --strip-all "$jniBinary" -o "$qemuDir/libqemu-gzvm.so"
   patchelf --set-rpath '$ORIGIN/lib' "$qemuDir/qemu-system-aarch64"
   patchelf --set-rpath '$ORIGIN/lib' "$qemuDir/libqemu-gzvm.so"
-  collectRuntime "$qemuDir/qemu-system-aarch64" "$qemuDir/libqemu-gzvm.so"
+  local tool
+  for tool in qemu-img qemu-io; do
+    "$strip" --strip-all "$qemuBuild/$tool" -o "$qemuDir/$tool"
+    patchelf --set-rpath '$ORIGIN/lib' "$qemuDir/$tool"
+  done
+  collectRuntime "$qemuDir/qemu-system-aarch64" "$qemuDir/libqemu-gzvm.so" \
+    "$qemuDir/qemu-img" "$qemuDir/qemu-io"
   mkdir -p "$jniDir"
   "$strip" --strip-all "$jniBinary" -o "$jniDir/libqemu-gzvm.so"
   patchelf --set-rpath '$ORIGIN' "$jniDir/libqemu-gzvm.so"
   collectJni "$jniDir/libqemu-gzvm.so"
+  bash "$scriptDir/tests/gzvm-build.sh" "$scriptDir" "$qemuBuild" "$qemuDir" "$jniDir" "$readelf"
   echo "QEMU: $qemuDir"
   echo "JNI: $jniDir/libqemu-gzvm.so"
 }

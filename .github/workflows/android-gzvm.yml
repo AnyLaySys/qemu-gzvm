@@ -44,53 +44,10 @@ jobs:
           export alsDir="$RUNNER_TEMP/als"
           mkdir -p "$alsDir/app/src/main"
           GZVM_RAMFB_DIAGNOSTIC=${{ matrix.variant == 'diagnostic' && '1' || '0' }} bash build.sh
-          readelf -h build/out/qemu-gzvm/qemu-system-aarch64 | grep AArch64
-          grep -aq GZVM_PHONE_PLACEMENT build/out/qemu-gzvm/qemu-system-aarch64
-          for bin in build/out/qemu-gzvm/qemu-system-aarch64 "$alsDir/app/src/main/jniLibs/arm64-v8a/libqemu-gzvm.so"; do
-            for feature in qcow2 ramfb virtio-blk-pci virtio-tablet-pci virtio-keyboard-pci; do
-              grep -aqF "$feature" "$bin"
-            done
-          done
-          grep -Eq '^#define CONFIG_ZSTD( 1)?$' build/qemu/config-host.h
           tar -czf android-gzvm.tar.gz -C build/out qemu-gzvm -C "$alsDir/app/src/main" jniLibs
       - uses: actions/upload-artifact@v4
         with:
           name: android-gzvm${{ matrix.variant == 'diagnostic' && '-diagnostic' || '' }}
           path: android-gzvm.tar.gz
-          retention-days: 7
-      - name: Check out native ALS
-        if: matrix.variant == 'normal'
-        uses: actions/checkout@v4
-        with:
-          repository: AnyLaySys/als
-          ref: 46a276b3d3d801d608aead61866aea2d84be9dc8
-          path: als-check
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        if: matrix.variant == 'normal'
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Package separate ALS GZVM test app
-        if: matrix.variant == 'normal'
-        working-directory: als-check
-        run: |
-          cp -R "$RUNNER_TEMP/als/app/src/main/jniLibs" app/src/main/
-          sed -i 's/applicationId = "sui.k.als"/applicationId = "sui.k.als.gzvmtest"/' app/build.gradle.kts
-          sed -i 's/>ALS</>ALS GZVM Test</' app/src/main/res/values/strings.xml
-          cmd=app/src/main/java/sui/k/als/qemu/gzvm/Cmd.kt
-          sed -i '/val args = mutableListOf/i\    val qcow = diskPaths.any { it.endsWith(".qcow2", true) }' "$cmd"
-          sed -i '/file=[$]path,format=raw,if=none,id=[$]id,media=disk/c\                if (path.endsWith(".qcow2", true)) "file=$path,format=qcow2,if=none,id=$id,media=disk,cache=writeback,aio=threads" else "file=$path,format=raw,if=none,id=$id,media=disk,cache=unsafe,aio=io_uring,discard=unmap"' "$cmd"
-          sed -i 's/num-queues=$queueCount/num-queues=${if (qcow) 1 else queueCount}/' "$cmd"
-          grep -q 'format=qcow2' "$cmd"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "build-tools;37.0.0"
-          bash gradlew --no-daemon :app:assembleRelease
-          unzip -p app/build/outputs/apk/release/app-release-unsigned.apk lib/arm64-v8a/libqemu-gzvm.so > "$RUNNER_TEMP/packaged.so"
-          grep -aq GZVM_PHONE_PLACEMENT "$RUNNER_TEMP/packaged.so"
-      - uses: actions/upload-artifact@v4
-        if: matrix.variant == 'normal'
-        with:
-          name: als-gzvm-test
-          path: als-check/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 7
