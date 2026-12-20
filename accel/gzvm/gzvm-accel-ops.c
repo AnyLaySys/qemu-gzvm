@@ -18,6 +18,10 @@
 #include "system/gzvm_int.h"
 #include "gzvm-internal.h"
 #include "qapi/error.h"
+#include "qemu/timer.h"
+#include "ui/input.h"
+#include "placement.h"
+#include <sched.h>
 
 bool gzvm_allowed;
 
@@ -178,9 +182,51 @@ static int gzvm_init(MachineState *ms)
     return gzvm_create_vm();
 }
 
+/* Main-loop timer, under the BQL. Do not touch the GZVM_RUN kick protocol. */
+static void gzvm_update_placement(void *opaque)
+{
+    GZVMState *s = opaque;
+    CPUState *cpu;
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    int64_t elapsed = now - s->placement_start_ms;
+    int64_t inactive = now - qemu_input_last_event_ms();
+    int mode = gzvm_placement(elapsed, inactive);
+    int count = 0;
+
+    if (s->placement_mode != mode) {
+        CPU_FOREACH(cpu) {
+            if (!cpu->created || cpu->thread_id <= 0 ||
+                cpu->cpu_index < 0 || cpu->cpu_index >= 8) {
+                goto again;
+            }
+            count++;
+        }
+        if (count != 8) {
+            goto again;
+        }
+        CPU_FOREACH(cpu) {
+            cpu_set_t mask;
+            int core = gzvm_host_cpu(cpu->cpu_index, mode);
+
+            CPU_ZERO(&mask);
+            CPU_SET(core, &mask);
+            if (sched_setaffinity(cpu->thread_id, sizeof(mask), &mask)) {
+                gz_report("gzvm: CPU placement failed: %s", strerror(errno));
+                return;
+            }
+        }
+        s->placement_mode = mode;
+    }
+again:
+    timer_mod(s->placement_timer, now + 100);
+}
+
 static void gzvm_accel_instance_finalize(Object *obj)
 {
     GZVMState *s = GZVM_STATE(obj);
+    if (s->placement_timer) {
+        timer_free(s->placement_timer);
+    }
     if (s->fd >= 0) {
         close(s->fd);
     }
@@ -205,6 +251,15 @@ static void gzvm_setup_post(MachineState *ms, AccelState *accel)
     int r = gzvm_start_vm();
     if (r < 0) {
         gz_report("gzvm: VM start failed");
+    } else if (ms->smp.cpus == 8 && ms->smp.max_cpus == 8 &&
+               g_strcmp0(getenv("GZVM_PHONE_PLACEMENT"), "1") == 0) {
+        GZVMState *s = GZVM_STATE(accel);
+
+        s->placement_start_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+        s->placement_mode = -1;
+        s->placement_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
+                                          gzvm_update_placement, s);
+        gzvm_update_placement(s);
     }
 }
 

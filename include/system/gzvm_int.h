@@ -34,6 +34,9 @@ typedef struct gzvm_slot {
 
 struct GZVMState {
     AccelState parent_obj;
+    QEMUTimer *placement_timer;
+    int64_t placement_start_ms;
+    int placement_mode;
     QemuMutex slots_lock;
     gzvm_slot *slots;
     gint *sorted_ids;
