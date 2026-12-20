@@ -84,6 +84,13 @@ static int gzvm_cpu_exec(CPUState *cpu)
         return EXCP_INTERRUPT;
     }
 
+    /*
+     * The MT6991 driver copies run back before testing signal_pending().
+     * Preserve the last reply so an interrupted entry cannot replay a
+     * completed MMIO read (notably a read-to-clear ISR).
+     */
+    uint32_t previous_exit = run->exit_reason;
+    typeof(run->mmio) previous_mmio = run->mmio;
     run->immediate_exit = 0;
     bql_unlock();
     if (qatomic_load_acquire(&cpu->exit_request)) {
@@ -106,6 +113,25 @@ static int gzvm_cpu_exec(CPUState *cpu)
     if (ret < 0) {
         if (run_errno == EINTR || run_errno == EAGAIN) {
             gzvm_eat_signals(cpu);
+            if (run_errno == EINTR && run->exit_reason == GZVM_EXIT_MMIO &&
+                !run->mmio.is_write && run->mmio.size &&
+                run->mmio.size <= sizeof(run->mmio.data) &&
+                (previous_exit != GZVM_EXIT_MMIO ||
+                 previous_mmio.phys_addr != run->mmio.phys_addr ||
+                 previous_mmio.size != run->mmio.size ||
+                 previous_mmio.reg_nr != run->mmio.reg_nr ||
+                 previous_mmio.is_write ||
+                 memcmp(previous_mmio.data, run->mmio.data, run->mmio.size))) {
+                uint8_t stale = run->mmio.data[0];
+                int result = gzvm_handle_mmio_exit(cpu, run);
+
+                trace_gzvm_interrupted_read(cpu->cpu_index, previous_mmio.phys_addr,
+                                            run->mmio.phys_addr, run->mmio.size,
+                                            stale, run->mmio.data[0]);
+                if (result < 0) {
+                    return result;
+                }
+            }
             return EXCP_INTERRUPT;
         }
         gz_report("gzvm: GZVM_RUN failed: %s (errno=%d)",
