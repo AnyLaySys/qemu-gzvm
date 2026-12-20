@@ -39,6 +39,8 @@ jobs:
           echo "$ANDROID_HOME/cmake/4.1.2/bin" >> "$GITHUB_PATH"
           cc -Wall -Werror tests/gzvm-placement.c -o "$RUNNER_TEMP/check-placement"
           "$RUNNER_TEMP/check-placement"
+          cc -Wall -Werror tests/gzvm-msi.c -o "$RUNNER_TEMP/check-msi"
+          "$RUNNER_TEMP/check-msi"
       - name: Build ARM64 executable and JNI
         run: |
           export alsDir="$RUNNER_TEMP/als"

@@ -56,6 +56,10 @@
 #include "hw/mem/nvdimm.h"
 #include "hw/core/platform-bus.h"
 #include "system/numa.h"
+#ifdef CONFIG_GZVM_AVAILABLE
+#include "system/gzvm.h"
+#include "system/gzvm_int.h"
+#endif
 #include "system/reset.h"
 #include "system/tpm.h"
 #include "migration/vmstate.h"
@@ -1015,6 +1019,7 @@ static void build_append_gicr(GArray *table_data, uint64_t base, uint32_t size)
 static void
 build_madt(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
 {
+    unsigned spi_count = NUM_GICV2M_SPIS;
     int i;
     const MemMapEntry *memmap = vms->memmap;
     AcpiTable table = { .sig = "APIC", .rev = 4, .oem_id = vms->oem_id,
@@ -1102,7 +1107,13 @@ build_madt(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
         }
     }
 
-    if (vms->msi_controller == VIRT_MSI_CTRL_GICV2M) {
+#ifdef CONFIG_GZVM_AVAILABLE
+    if (gzvm_enabled()) {
+        /* MADT overrides MSI_TYPER. Never advertise unhandled vectors. */
+        spi_count = GZVM_STATE(current_accel())->msi_vectors;
+    }
+#endif
+    if (vms->msi_controller == VIRT_MSI_CTRL_GICV2M && spi_count) {
         const uint16_t spi_base = vms->irqmap[VIRT_GIC_V2M] + ARM_SPI_BASE;
 
         /* 5.2.12.16 GIC MSI Frame Structure */
@@ -1114,7 +1125,7 @@ build_madt(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
         build_append_int_noprefix(table_data, memmap[VIRT_GIC_V2M].base, 8);
         build_append_int_noprefix(table_data, 1, 4);    /* Flags */
         /* SPI Count */
-        build_append_int_noprefix(table_data, NUM_GICV2M_SPIS, 2);
+        build_append_int_noprefix(table_data, spi_count, 2);
         build_append_int_noprefix(table_data, spi_base, 2); /* SPI Base */
     }
     acpi_table_end(linker, &table);

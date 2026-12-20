@@ -33,6 +33,7 @@
 #ifdef CONFIG_GZVM_AVAILABLE
 #include "system/gzvm_int.h"
 #include "hw/arm/virt-gzvm.h"
+#include "hw/arm/gzvm-msi.h"
 #include "hw/pci/msi.h"
 #include "hw/pci/msix.h"
 #endif
@@ -1529,8 +1530,8 @@ static void gzvm_v2m_write(void *opaque, hwaddr offset, uint64_t value,
     }
 
     spi = (int)(value & 0x3ff) - GIC_INTERNAL;
-    if (spi < GZVM_MSI_SPI_BASE ||
-        spi >= GZVM_MSI_SPI_BASE + GZVM_STATE(current_accel())->msi_vectors) {
+    if (!gzvm_msi_contains(spi, GZVM_MSI_SPI_BASE,
+                           GZVM_STATE(current_accel())->msi_vectors)) {
         return;
     }
     qemu_set_irq(qdev_get_gpio_in(s->gic, spi), 1);
@@ -1585,7 +1586,12 @@ static void gzvm_count_msi_vectors_device(PCIBus *bus, PCIDevice *dev,
     if (msix_present(dev)) {
         *vectors += msix_nr_vectors_allocated(dev);
     } else if (msi_present(dev)) {
-        *vectors += msi_nr_vectors_allocated(dev);
+        /* The guest has not programmed Multiple Message Enable yet. */
+        uint16_t flags = pci_get_word(dev->config + dev->msi_cap +
+                                      PCI_MSI_FLAGS);
+
+        *vectors += 1U << ((flags & PCI_MSI_FLAGS_QMASK) >>
+                            ctz32(PCI_MSI_FLAGS_QMASK));
     }
 }
 
@@ -1598,20 +1604,24 @@ static void gzvm_set_msi_vectors(VirtMachineState *vms)
 {
     GZVMState *s = GZVM_STATE(current_accel());
     uint32_t vectors = 0;
+    unsigned limit = vms->irqmap[VIRT_PLATFORM_BUS];
     char *nodename;
 
-    pci_for_each_bus(vms->bus, gzvm_count_msi_vectors_bus, &vectors);
-    if (vectors > NUM_IRQS - GZVM_MSI_SPI_BASE) {
-        error_report("GZVM requires %u MSI vectors, only %u are available",
-                     vectors, NUM_IRQS - GZVM_MSI_SPI_BASE);
-        exit(1);
+    assert(vms->irqmap[VIRT_GIC_V2M] == GZVM_MSI_SPI_BASE);
+    if (vms->legacy_smmuv3_present) {
+        limit = MIN(limit, vms->irqmap[VIRT_SMMU]);
     }
-    s->msi_vectors = vectors;
+    pci_for_each_bus(vms->bus, gzvm_count_msi_vectors_bus, &vectors);
+    s->msi_vectors = gzvm_msi_count(vectors, GZVM_MSI_SPI_BASE, limit);
+    if (s->msi_vectors < vectors) {
+        warn_report("GZVM: PCI devices support %u vectors, MSI frame has %u",
+                    vectors, s->msi_vectors);
+    }
     nodename = g_strdup_printf("/intc@%" PRIx64 "/v2m@%" PRIx64,
                                vms->memmap[VIRT_GIC_DIST].base,
                                vms->memmap[VIRT_GIC_V2M].base);
     qemu_fdt_setprop_cell(MACHINE(vms)->fdt, nodename, "arm,msi-num-spis",
-                          vectors);
+                          s->msi_vectors);
     g_free(nodename);
 }
 #endif
