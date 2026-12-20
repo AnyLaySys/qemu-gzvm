@@ -24,6 +24,7 @@
 
 #ifdef GZVM_RAMFB_DIAGNOSTIC
 #include "qemu/timer.h"
+#include "qemu/cutils.h"
 #endif
 
 #define TYPE_RAMFB "ramfb"
@@ -129,6 +130,13 @@ static void ramfb_config_write(void *opaque, off_t offset, size_t len)
 #ifdef GZVM_RAMFB_DIAGNOSTIC
     if (g_strcmp0(getenv("GZVM_CAPTURE_RAMFB"), "1") == 0 &&
         width <= 3840 && height <= 2160) {
+        const char *delay = getenv("GZVM_RAMFB_SECONDS");
+        unsigned int seconds = 20;
+
+        if (delay && (qemu_strtoui(delay, NULL, 10, &seconds) ||
+                      seconds < 1 || seconds > 300)) {
+            seconds = 20;
+        }
         if (!s->capture) {
             s->capture = timer_new_ms(QEMU_CLOCK_REALTIME, ramfb_capture, s);
         }
@@ -136,7 +144,7 @@ static void ramfb_config_write(void *opaque, off_t offset, size_t len)
             pixman_image_unref(s->image);
         }
         s->image = pixman_image_ref(s->surface->image);
-        timer_mod(s->capture, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 20000);
+        timer_mod(s->capture, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + seconds * 1000);
     }
 #endif
 }
