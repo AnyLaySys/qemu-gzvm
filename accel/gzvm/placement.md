@@ -7,7 +7,8 @@ The main loop checks every 100 ms. Use the small-core boot mapping for
 after 15 seconds without events delivered through QEMU UI input.
 This is an input inactivity heuristic and may throttle background work.
 Direct device passthrough does not feed QEMU UI input. On affinity error
-the timer stops and previously applied bindings may remain.
+the timer stops. The worker attempts to restore each changed thread's
+previous affinity and reports any rollback failure.
 
 This ports placement only. No crosvm guest addresses, Windows kernel hooks
 or timer waits are assumed. The native Android build and guest boot still

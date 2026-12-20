@@ -192,6 +192,8 @@ static void gzvm_update_placement(void *opaque)
     int64_t inactive = now - qemu_input_last_event_ms();
     int mode = gzvm_placement(elapsed, inactive);
     int count = 0;
+    pid_t tids[8] = { 0 };
+    cpu_set_t saved[8];
 
     if (s->placement_mode != mode) {
         CPU_FOREACH(cpu) {
@@ -199,19 +201,36 @@ static void gzvm_update_placement(void *opaque)
                 cpu->cpu_index < 0 || cpu->cpu_index >= 8) {
                 goto again;
             }
+            if (tids[cpu->cpu_index]) {
+                return;
+            }
+            tids[cpu->cpu_index] = cpu->thread_id;
             count++;
         }
         if (count != 8) {
             goto again;
         }
-        CPU_FOREACH(cpu) {
+        for (int i = 0; i < 8; ++i) {
+            if (sched_getaffinity(tids[i], sizeof(saved[i]), &saved[i])) {
+                gz_report("gzvm: cannot read CPU affinity: %s", strerror(errno));
+                return;
+            }
+        }
+        for (count = 0; count < 8; ++count) {
             cpu_set_t mask;
-            int core = gzvm_host_cpu(cpu->cpu_index, mode);
+            int core = gzvm_host_cpu(count, mode);
 
             CPU_ZERO(&mask);
             CPU_SET(core, &mask);
-            if (sched_setaffinity(cpu->thread_id, sizeof(mask), &mask)) {
+            if (sched_setaffinity(tids[count], sizeof(mask), &mask)) {
                 gz_report("gzvm: CPU placement failed: %s", strerror(errno));
+                while (count > 0) {
+                    --count;
+                    if (sched_setaffinity(tids[count], sizeof(mask), &saved[count])) {
+                        gz_report("gzvm: affinity rollback failed: %s",
+                                  strerror(errno));
+                    }
+                }
                 return;
             }
         }
