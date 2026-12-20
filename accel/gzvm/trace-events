@@ -1,0 +1,2 @@
+# gzvm.c
+gzvm_vcpu_exit(int cpu, unsigned reason) "cpu=%d reason=%u"

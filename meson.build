@@ -3659,6 +3659,7 @@ if have_system
   trace_events_subdirs += [
     'accel/hvf',
     'accel/kvm',
+    'accel/gzvm',
     'accel/mshv',
     'accel/nitro',
     'audio',

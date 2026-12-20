@@ -29,6 +29,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "trace.h"
 #include "system/gzvm.h"
 #ifdef CONFIG_GZVM_AVAILABLE
 #include "system/gzvm_int.h"
@@ -1539,9 +1540,11 @@ static void gzvm_v2m_write(void *opaque, hwaddr offset, uint64_t value,
         EventNotifier *n = &gz->msi_notifiers[spi - GZVM_MSI_SPI_BASE];
 
         if (event_notifier_initialized(n) && event_notifier_set(n) == 0) {
+            trace_gzvm_msi_inject(spi + GIC_INTERNAL, true);
             return;
         }
     }
+    trace_gzvm_msi_inject(spi + GIC_INTERNAL, false);
     qemu_set_irq(qdev_get_gpio_in(s->gic, spi), 1);
 }
 

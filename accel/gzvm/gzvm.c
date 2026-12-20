@@ -23,6 +23,7 @@
 #include "system/runstate.h"
 #include "qemu/guest-random.h"
 #include "gzvm-internal.h"
+#include "trace/trace-accel_gzvm.h"
 
 void gzvm_embedded_cleanup(void)
 {
@@ -116,6 +117,7 @@ static int gzvm_cpu_exec(CPUState *cpu)
         gz_report_once("vCPU 0 first exit reason %u", run->exit_reason);
     }
 
+    trace_gzvm_vcpu_exit(cpu->cpu_index, run->exit_reason);
     switch (run->exit_reason) {
     case GZVM_EXIT_MMIO: {
         gz_report_once("First MMIO GPA=0x%" PRIx64 " write=%u",
