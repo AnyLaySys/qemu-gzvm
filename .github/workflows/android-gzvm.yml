@@ -62,6 +62,7 @@ jobs:
           sed -i 's/applicationId = "sui.k.als"/applicationId = "sui.k.als.gzvmtest"/' app/build.gradle.kts
           sed -i 's/>ALS</>ALS GZVM Test</' app/src/main/res/values/strings.xml
           sed -i "s|ndkVersion = .*|ndkPath = \"$ANDROID_NDK_ROOT\"|; /version = \"4.1.2\"/d" app/build.gradle.kts
+          sed -i '/ndkPath =/a\    ndkVersion = "29.0.14206865"' app/build.gradle.kts
           cmd=app/src/main/java/sui/k/als/qemu/gzvm/Cmd.kt
           sed -i '/val args = mutableListOf/i\    val qcow = diskPaths.any { it.endsWith(".qcow2", true) }' "$cmd"
           sed -i '/file=[$]path,format=raw,if=none,id=[$]id,media=disk/c\                if (path.endsWith(".qcow2", true)) "file=$path,format=qcow2,if=none,id=$id,media=disk,cache=writeback,aio=threads" else "file=$path,format=raw,if=none,id=$id,media=disk,cache=unsafe,aio=io_uring,discard=unmap"' "$cmd"
