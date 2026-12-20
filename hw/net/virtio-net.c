@@ -221,6 +221,8 @@ static void virtio_net_set_config(VirtIODevice *vdev, const uint8_t *config)
         !virtio_vdev_has_feature(vdev, VIRTIO_F_VERSION_1) &&
         memcmp(netcfg.mac, n->mac, ETH_ALEN)) {
         memcpy(n->mac, netcfg.mac, ETH_ALEN);
+        trace_virtio_net_mac_set(n, "legacy", n->mac[0], n->mac[1],
+                                 n->mac[2], n->mac[3], n->mac[4], n->mac[5]);
         qemu_format_nic_info_str(qemu_get_queue(n->nic), n->mac);
     }
 
@@ -1095,6 +1097,8 @@ static int virtio_net_handle_mac(VirtIONet *n, uint8_t cmd,
         }
         s = iov_to_buf(iov, iov_cnt, 0, &n->mac, sizeof(n->mac));
         assert(s == sizeof(n->mac));
+        trace_virtio_net_mac_set(n, "control", n->mac[0], n->mac[1],
+                                 n->mac[2], n->mac[3], n->mac[4], n->mac[5]);
         qemu_format_nic_info_str(qemu_get_queue(n->nic), n->mac);
         rxfilter_notify(nc);
 

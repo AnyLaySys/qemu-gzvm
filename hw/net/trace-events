@@ -545,3 +545,4 @@ bcm2838_genet_tx_dma_ring_active(unsigned int ring, const char *ring_state) "rin
 bcm2838_genet_tx_request(unsigned int ring_idx, uint32_t prod_idx, uint32_t cons_idx) "ring %u, PROD_INDEX %u, CONS_INDEX %u"
 bcm2838_genet_tx(unsigned int ring_idx, uint64_t desc_idx, uint32_t desc_status, uint64_t data_addr) "ring %u, descriptor %" PRIu64 ": 0x%08x, data @ 0x%08" PRIx64
 bcm2838_genet_rx_dma_ring_active(unsigned int ring, const char *ring_state) "ring %u is %s"
+virtio_net_mac_set(void *dev, const char *source, unsigned a, unsigned b, unsigned c, unsigned d, unsigned e, unsigned f) "dev %p %s %02x:%02x:%02x:%02x:%02x:%02x"

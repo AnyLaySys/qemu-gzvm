@@ -167,3 +167,4 @@ virtio_pmem_flush_done(int type) "fsync return=%d"
 virtio_gpio_start(void) "start"
 virtio_gpio_stop(void) "stop"
 virtio_gpio_set_status(uint8_t status) "0x%x"
+virtio_pci_mac_read(void *dev, uint64_t offset, unsigned size, uint64_t value) "dev %p offset %" PRIu64 " size %u value 0x%" PRIx64

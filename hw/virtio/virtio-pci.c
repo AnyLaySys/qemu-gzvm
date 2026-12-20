@@ -1968,6 +1968,9 @@ static uint64_t virtio_pci_device_read(void *opaque, hwaddr addr,
         val = 0;
         break;
     }
+    if (vdev->device_id == VIRTIO_ID_NET && addr < 6) {
+        trace_virtio_pci_mac_read(vdev, addr, size, val);
+    }
     return val;
 }
 

@@ -421,4 +421,12 @@ static void __attribute__((constructor)) qemu_coroutine_init(void)
 {
     qemu_mutex_init(&global_pool_lock);
     global_pool_hard_max_size = get_global_pool_hard_max_size();
+#if defined(__BIONIC__) && defined(__aarch64__)
+    /*
+     * A cached coroutine holds a suspended sigsetjmp frame. Do not
+     * recycle it on another pthread: bionic restores thread-specific
+     * return state on siglongjmp. Keep the two local batches.
+     */
+    global_pool_hard_max_size = 0;
+#endif
 }
