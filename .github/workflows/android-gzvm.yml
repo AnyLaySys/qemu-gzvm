@@ -61,6 +61,13 @@ jobs:
           cp -R "$RUNNER_TEMP/als/app/src/main/jniLibs" app/src/main/
           sed -i 's/applicationId = "sui.k.als"/applicationId = "sui.k.als.gzvmtest"/' app/build.gradle.kts
           sed -i 's/>ALS</>ALS GZVM Test</' app/src/main/res/values/strings.xml
+          sed -i "s|ndkVersion = .*|ndkPath = \"$ANDROID_NDK_ROOT\"|; /version = \"4.1.2\"/d" app/build.gradle.kts
+          cmd=app/src/main/java/sui/k/als/qemu/gzvm/Cmd.kt
+          sed -i '/val args = mutableListOf/i\    val qcow = diskPaths.any { it.endsWith(".qcow2", true) }' "$cmd"
+          sed -i '/file=[$]path,format=raw,if=none,id=[$]id,media=disk/c\                if (path.endsWith(".qcow2", true)) "file=$path,format=qcow2,if=none,id=$id,media=disk,cache=writeback,aio=threads" else "file=$path,format=raw,if=none,id=$id,media=disk,cache=unsafe,aio=io_uring,discard=unmap"' "$cmd"
+          sed -i 's/num-queues=$queueCount/num-queues=${if (qcow) 1 else queueCount}/' "$cmd"
+          grep -q 'format=qcow2' "$cmd"
+          echo "cmake.dir=$(dirname "$(dirname "$(command -v cmake)")")" >> local.properties
           bash gradlew --no-daemon :app:assembleRelease
           unzip -p app/build/outputs/apk/release/app-release-unsigned.apk lib/arm64-v8a/libqemu-gzvm.so > "$RUNNER_TEMP/packaged.so"
           grep -aq GZVM_PHONE_PLACEMENT "$RUNNER_TEMP/packaged.so"
