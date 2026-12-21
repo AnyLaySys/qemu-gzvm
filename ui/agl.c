@@ -36,6 +36,8 @@ typedef struct AGLState {
     uint64_t frame_serial;
     uint32_t refresh_rate;
     uint32_t applied_refresh_rate;
+    uint64_t observed_serial;
+    int64_t last_change_ms;
     int output_width;
     int output_height;
     int applied_output_width;
@@ -830,9 +832,14 @@ static void agl_refresh(DisplayChangeListener *dcl)
     int output_height;
     bool refresh_changed;
     bool output_changed;
+    uint64_t serial;
+    bool attached;
+    int64_t now = g_get_monotonic_time() / 1000;
 
     qemu_console_hw_update(dcl->con);
     pthread_mutex_lock(&agl.lock);
+    serial = agl.frame_serial;
+    attached = agl.pending_window != NULL;
     refresh_rate = agl.refresh_rate;
     output_width = agl.output_width;
     output_height = agl.output_height;
@@ -842,10 +849,26 @@ static void agl_refresh(DisplayChangeListener *dcl)
          output_height != agl.applied_output_height);
     refresh_changed = refresh_rate &&
         refresh_rate != agl.applied_refresh_rate;
-    if (refresh_changed) {
+    if (serial != agl.observed_serial || refresh_changed || output_changed) {
+        agl.observed_serial = serial;
+        agl.last_change_ms = now;
+    }
+    if (refresh_rate) {
         uint64_t interval = MAX(1ULL, 1000000ULL / refresh_rate);
 
-        qemu_console_listener_set_refresh(dcl, interval);
+        /*
+         * Push devices wake the presenter directly on every new frame.
+         * Back off only the housekeeping timer, never the guest mode.
+         */
+        if (qemu_console_pushes_frames(dcl->con) &&
+            (!attached || now - agl.last_change_ms >= 1000)) {
+            interval = MAX(interval, 100);
+        }
+        if (interval != dcl->update_interval) {
+            qemu_console_listener_set_refresh(dcl, interval);
+        }
+    }
+    if (refresh_changed) {
         agl.applied_refresh_rate = refresh_rate;
     }
     if ((refresh_changed || output_changed) &&

@@ -151,6 +151,11 @@ void qemu_console_hw_update_done(QemuConsole *con)
     }
 }
 
+bool qemu_console_pushes_frames(QemuConsole *con)
+{
+    return con && con->hw_ops && con->hw_ops->push_frames;
+}
+
 void qemu_console_hw_update(QemuConsole *con)
 {
     if (!con) {

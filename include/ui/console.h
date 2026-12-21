@@ -342,6 +342,8 @@ typedef struct GraphicHwOps {
     void (*text_update)(void *opaque, uint32_t *text);
     void (*ui_info)(void *opaque, uint32_t head, QemuUIInfo *info);
     void (*gl_block)(void *opaque, bool block);
+    /* Frame delivery does not depend on periodic gfx_update calls. */
+    bool push_frames;
 } GraphicHwOps;
 
 QemuConsole *qemu_graphic_console_create(DeviceState *dev, uint32_t head,
@@ -352,6 +354,7 @@ void qemu_graphic_console_set_hwops(QemuConsole *con,
                                     void *opaque);
 void qemu_graphic_console_close(QemuConsole *con);
 
+bool qemu_console_pushes_frames(QemuConsole *con);
 void qemu_console_hw_update(QemuConsole *con);
 void qemu_console_hw_update_done(QemuConsole *con);
 void qemu_console_hw_invalidate(QemuConsole *con);
