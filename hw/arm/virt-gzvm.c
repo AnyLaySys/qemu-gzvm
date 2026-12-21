@@ -27,6 +27,10 @@ void virt_gzvm_init(VirtMachineState *vms)
     vms->highmem_ecam = false;
     vms->memmap[VIRT_PCIE_ECAM].base = 0x0F000000ULL;
 
+    /* The GZVM ECAM window occupies the default SBSA watchdog frames. */
+    vms->memmap[VIRT_GWDT_REFRESH].base = 0x090D0000ULL;
+    vms->memmap[VIRT_GWDT_CONTROL].base = 0x090D1000ULL;
+
     vms->memmap[VIRT_PCIE_MMIO].base = 0x0B000000ULL;
     vms->memmap[VIRT_PCIE_MMIO].size = 16 * MiB;
 
