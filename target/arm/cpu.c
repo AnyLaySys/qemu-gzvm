@@ -1944,6 +1944,12 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
         return;
     }
 
+#ifdef CONFIG_GZVM_AVAILABLE
+    /* GZVM guests read the host counter. Keep the SBSA watchdog in sync. */
+    if (gzvm_enabled() && !cpu->gt_cntfrq_hz) {
+        asm volatile("mrs %0, cntfrq_el0" : "=r"(cpu->gt_cntfrq_hz));
+    }
+#endif
     if (!cpu->gt_cntfrq_hz) {
         /*
          * 0 means "the board didn't set a value, use the default". (We also
