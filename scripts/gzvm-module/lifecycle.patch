@@ -1,0 +1,81 @@
+--- a/gzvm_common.h
++++ b/gzvm_common.h
+@@ -7,4 +7,6 @@
+ #define __GZ_COMMON_H__
+ 
++void gzvm_release_ioeventfds(struct gzvm *gzvm);
++
+ int gzvm_irqchip_inject_irq(struct gzvm *gzvm, unsigned int vcpu_idx,
+ 			    u32 irq, bool level);
+--- a/gzvm_ioeventfd.c
++++ b/gzvm_ioeventfd.c
+@@ -13,4 +13,5 @@
+ #include <linux/module.h>
+ #include <linux/slab.h>
++#include "gzvm_common.h"
+ 
+ struct gzvm_ioevent {
+@@ -43,5 +44,6 @@
+ 		       _p->datamatch == p->datamatch))))
+ 			return true;
+-		if (p->addr >= _p->addr && p->addr < _p->addr + _p->len)
++		/* Exact-address conflicts were resolved above, including DATAMATCH. */
++		if (p->addr > _p->addr && p->addr < _p->addr + _p->len)
+ 			return true;
+ 	}
+@@ -57,4 +59,15 @@
+ }
+ 
++/* Also runs when the VMM exits without deassigning its notifiers. */
++void gzvm_release_ioeventfds(struct gzvm *gzvm)
++{
++	struct gzvm_ioevent *p, *tmp;
++
++	mutex_lock(&gzvm->ioevent_lock);
++	list_for_each_entry_safe(p, tmp, &gzvm->ioevents, list)
++		gzvm_ioevent_release(p);
++	mutex_unlock(&gzvm->ioevent_lock);
++}
++
+ static bool gzvm_ioevent_in_range(struct gzvm_ioevent *p, __u64 addr, int len,
+ 				  const void *val)
+--- a/gzvm_vm.c
++++ b/gzvm_vm.c
+@@ -144,4 +144,8 @@
+ 		return -EINVAL;
+ 
++	/* GZ releases mappings with the VM. No live slot removal ABI. */
++	if (!mem->memory_size)
++		return -EOPNOTSUPP;
++
+ 	memslot = &gzvm->memslot[mem->slot];
+ 
+@@ -151,5 +155,5 @@
+ 
+ 	size = vma->vm_end - vma->vm_start;
+-	if (size != mem->memory_size)
++	if (vma->vm_start != mem->userspace_addr || size != mem->memory_size)
+ 		return -EINVAL;
+ 
+@@ -368,4 +372,5 @@
+ 	gzvm_vm_irqfd_release(gzvm);
+ 	gzvm_destroy_vcpus(gzvm);
++	gzvm_release_ioeventfds(gzvm);
+ 	gzvm_arch_destroy_vm(gzvm->vm_id, gzvm->gzvm_drv->destroy_batch_pages);
+ 
+@@ -645,4 +650,5 @@
+ {
+ 	struct gzvm *gzvm;
++	int fd;
+ 
+ 	gzvm = gzvm_create_vm(drv, vm_type);
+@@ -650,5 +656,7 @@
+ 		return PTR_ERR(gzvm);
+ 
+-	return anon_inode_getfd("gzvm-vm", &gzvm_vm_fops, gzvm,
+-			       O_RDWR | O_CLOEXEC);
++	fd = anon_inode_getfd("gzvm-vm", &gzvm_vm_fops, gzvm, O_RDWR | O_CLOEXEC);
++	if (fd < 0)
++		gzvm_destroy_vm(gzvm);
++	return fd;
+ }

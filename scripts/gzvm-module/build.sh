@@ -17,7 +17,8 @@ sed -n '/^gzvm-y/,$p' "$src/drivers/virt/geniezone/Makefile" |
     sed 's|$(GZVM_DIR)/||g' > "$out/Kbuild"
 sed -n '/^gzvm-y/,$p' "$src/arch/arm64/geniezone/Makefile" >> "$out/Kbuild"
 case $mode in
-    irq) patch --batch -F0 -d "$out" -p1 < "$here/idle-irq.patch" ;;
+    irq) patch --batch -F0 -d "$out" -p1 < "$here/idle-irq.patch"
+         patch --batch -F0 -d "$out" -p1 < "$here/lifecycle.patch" ;;
     stock) ;;
     *) exit 2 ;;
 esac

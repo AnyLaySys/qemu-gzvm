@@ -15,7 +15,7 @@ bash build.sh "$SRC" "$WORK/prepared" "$WORK/changed" irq object
 bash build.sh "$SRC" "$WORK/prepared" "$WORK/offline" irq reference
 ```
 
-stock 使用原始代码。irq 在副本上应用 idle-irq.patch。
+stock 使用原始代码。irq 在副本上依次应用 idle-irq.patch 和 lifecycle.patch。
 成功断言后才发出唤醒，SPI 和 IPI 保留全体唤醒，私有计时器只通知所属 vCPU。
 原子交换用于合并唤醒提示，事件计数仍由 eventfd 维护。缺少客户机 EOI 通知时拒绝 RESAMPLE，不能据此推断已实现 EOI。
 QEMU 当前的 MSI 和 VirtIO INTx 均不传 resamplefd。
@@ -38,3 +38,18 @@ bash build.sh "$SRC" "$KERNEL_OUT" "$WORK/candidate" irq module
 ```
 
 module 检查内核发布标识、模块名、vermagic、依赖及全部导入符号 CRC。版本检查不代替设备签名策略、内核 ABI 审核或开机恢复方案。不要在有虚拟机运行时替换模块。
+
+## IOEVENTFD 和虚拟机回收
+
+同地址同宽度的队列可以分别匹配不同数据。重复匹配和通配冲突仍返回 EEXIST。
+VM 关闭时释放剩余的 IOEVENTFD 引用。创建 VM 后若无法分配文件描述符，立即销毁 VM。
+内存槽要求覆盖完整 VMA。零长度注销返回 EOPNOTSUPP，映射随 VM 销毁，不能据此提前复用运行中的客户机地址。
+
+用 Android NDK 编译回归测试，将生成的程序放入设备 ALS 测试目录，在虚拟机关机时执行。
+
+```sh
+"$CC" -I"$SRC/include/uapi" test-ioeventfd.c -o test-ioeventfd
+```
+
+程序创建并关闭 8 个 VM，检查不同数据、重复匹配、通配冲突、撤销及空槽返回值。
+每轮故意保留一项注册到 VM 关闭。此测试不执行客户机指令，实际通知投递需配合客户机 I/O 验证。
