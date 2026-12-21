@@ -148,7 +148,14 @@ static int gzvm_cpu_exec(CPUState *cpu)
     case GZVM_EXIT_MMIO: {
         gz_report_once("First MMIO GPA=0x%" PRIx64 " write=%u",
                        (uint64_t)run->mmio.phys_addr, run->mmio.is_write);
-        return gzvm_handle_mmio_exit(cpu, run);
+        uint8_t before = run->mmio.data[0];
+        int result = gzvm_handle_mmio_exit(cpu, run);
+
+        if (!run->mmio.is_write && run->mmio.size == 1) {
+            trace_gzvm_byte_read(cpu->cpu_index, run->mmio.phys_addr,
+                                 run->mmio.reg_nr, before, run->mmio.data[0]);
+        }
+        return result;
     }
     case GZVM_EXIT_SYSTEM_EVENT:
         return gzvm_handle_system_event(cpu, run);

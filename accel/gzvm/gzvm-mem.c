@@ -14,6 +14,7 @@
 #include "hw/core/boards.h"
 #include "hw/core/cpu.h"
 #include "system/memory.h"
+#include "system/runstate.h"
 #include "system/address-spaces.h"
 #include "system/gzvm.h"
 #include "system/gzvm_int.h"
@@ -162,6 +163,17 @@ static int gzvm_remove_mem_slot_locked(GZVMState *s, gzvm_slot *slot)
     int ret;
 
     gzvm_assert_mutex_locked(&s->slots_lock);
+
+    /*
+     * GenieZone validates a full VMA even for a zero-length region.
+     * Teardown cannot use KVM's zero-size delete convention. Drop the
+     * local index and let final VM fd release destroy the mappings.
+     * Never pretend a live slot was removed while vCPUs can resume.
+     */
+    if (qatomic_read(&gzvm_vm_stopped) || runstate_check(RUN_STATE_SHUTDOWN)) {
+        gzvm_mem_slot_deactivate_locked(s, slot);
+        return 0;
+    }
 
     ret = gzvm_set_memory_region_locked(s, slot->id, 0, 0, 0, NULL);
     if (ret) {

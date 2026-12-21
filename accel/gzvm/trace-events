@@ -1,3 +1,4 @@
 # gzvm.c
 gzvm_vcpu_exit(int cpu, unsigned reason) "cpu=%d reason=%u"
 gzvm_interrupted_read(int cpu, uint64_t prev, uint64_t addr, uint64_t size, unsigned before, unsigned after) "cpu=%d prev=0x%" PRIx64 " addr=0x%" PRIx64 " size=%" PRIu64 " low=0x%x->0x%x"
+gzvm_byte_read(int cpu, uint64_t addr, unsigned reg, unsigned before, unsigned after) "cpu=%d addr=0x%" PRIx64 " reg=%u low=0x%x->0x%x"
