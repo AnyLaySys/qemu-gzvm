@@ -12,8 +12,8 @@ qemuBuild="$buildDir/qemu"
 qemuDir="$outDir/qemu-gzvm"
 qemuFw="$qemuDir/fw"
 qemuLib="$qemuDir/lib"
-alsDir="${alsDir:?缺少 alsDir}"
-jniDir="$alsDir/app/src/main/jniLibs/arm64-v8a"
+jniDir="$outDir/jniLibs/arm64-v8a"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 epoxySrc="$srcDir/libepoxy"
 libucontextSrc="$srcDir/libucontext"
 liburingSrc="$srcDir/liburing"
@@ -66,10 +66,6 @@ if [ ! -x "$toolchain/bin/${targetTriple}${apiLevel}-clang" ]; then
 fi
 if [ ! -f "$virglPatch" ]; then
   echo "缺少补丁: $virglPatch" >&2
-  exit 1
-fi
-if [ ! -d "$alsDir/app/src/main" ]; then
-  echo "缺少 ALS 工程: $alsDir" >&2
   exit 1
 fi
 export AR="$toolchain/bin/llvm-ar"
@@ -661,6 +657,7 @@ packageQemu() {
   done
   collectRuntime "$qemuDir/qemu-system-aarch64" "$qemuDir/libqemu-gzvm.so" \
     "$qemuDir/qemu-img" "$qemuDir/qemu-io"
+  rm -rf "$jniDir"
   mkdir -p "$jniDir"
   "$strip" --strip-all "$jniBinary" -o "$jniDir/libqemu-gzvm.so"
   patchelf --set-rpath '$ORIGIN' "$jniDir/libqemu-gzvm.so"
@@ -683,3 +680,11 @@ buildEpoxy
 buildVirglrenderer
 buildQemu
 packageQemu
+bundle="$buildDir/android-gzvm.tar.gz"
+tar -czf "$bundle.tmp" -C "$outDir" qemu-gzvm jniLibs
+mv "$bundle.tmp" "$bundle"
+echo "Android: $bundle"
+# Existing Actions runners collect JNI from a temporary staging directory.
+if [[ ${GITHUB_ACTIONS:-} == true && -n ${alsDir:-} ]]; then
+  cp -R "$outDir/jniLibs" "$alsDir/app/src/main/"
+fi

@@ -19,35 +19,20 @@ Requirements:
 
 - Android/AArch64 device with `/dev/gzvm` and the GZ kernel driver
 - Android NDK r30-beta2 (or compatible), API 36
-- ALS source tree with `app/src/main`
 - `cmake`, `curl`, `git`, `make`, `meson`, `ninja`, `patchelf`, `perl`,
   `pkg-config`, `python3`, `tar`, and a host C compiler
 
-For an ALS APK, run `./scripts/release.sh --gzvm` from the sibling
-[ALS](https://github.com/AnyLaySys/als) checkout. It runs this repository's
-`./build-android-bundle.sh` and packages the result in ALS. To build only
-`build/android-gzvm.tar.gz`, run `./build-android-bundle.sh` here. It stages
-JNI in a temporary directory and needs no ALS checkout.
+Run `./build.sh` in this repository. Set `ANDROID_NDK_ROOT` if the NDK
+is outside the default SDK. No ALS checkout is required. The build checks
+the binaries and packages the runtime, disk tools and ARM64 JNI libraries
+as `build/android-gzvm.tar.gz`. CI uses the same command and archive.
 
-To write JNI directly into an ALS checkout for development (no APK or
-disk tool sync), run from the top of this tree:
-
-```sh
-export ANDROID_NDK_ROOT=$HOME/android-ndk-r30-beta2
-alsDir=/path/to/ALS ./build.sh
-```
-
-`build.sh` writes:
-
-- `build/out/qemu-gzvm/` — stripped emulator, JNI library, firmware and
-  runtime libraries
-- `$alsDir/app/src/main/jniLibs/arm64-v8a/` — JNI library and its
-  non-system dependencies
+To update [ALS](https://github.com/AnyLaySys/als), run
+`./scripts/release.sh /path/to/android-gzvm.tar.gz` in ALS. Both repositories
+can live anywhere. Subsequent application-only builds use `./scripts/release.sh`.
 
 The script downloads and builds glib, pixman, libffi, pcre2, liburing,
-libepoxy, libucontext and virglrenderer under `build/`. See
-[docs/building.md](docs/building.md) for the exact versions and common
-failures.
+libepoxy, libucontext and virglrenderer under `build/`.
 
 ## Run
 
