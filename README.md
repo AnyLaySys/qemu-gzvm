@@ -23,7 +23,14 @@ Requirements:
 - `cmake`, `curl`, `git`, `make`, `meson`, `ninja`, `patchelf`, `perl`,
   `pkg-config`, `python3`, `tar`, and a host C compiler
 
-Build from the top of the tree:
+For an ALS APK, run `./scripts/release.sh --gzvm` from the sibling
+[ALS](https://github.com/AnyLaySys/als) checkout. It runs this repository's
+`./build-android-bundle.sh` and packages the result in ALS. To build only
+`build/android-gzvm.tar.gz`, run `./build-android-bundle.sh` here. It stages
+JNI in a temporary directory and needs no ALS checkout.
+
+To write JNI directly into an ALS checkout for development (no APK or
+disk tool sync), run from the top of this tree:
 
 ```sh
 export ANDROID_NDK_ROOT=$HOME/android-ndk-r30-beta2
