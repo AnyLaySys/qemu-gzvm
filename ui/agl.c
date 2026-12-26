@@ -9,7 +9,9 @@
 
 #ifdef __ANDROID__
 
+#include <android/data_space.h>
 #include <android/native_window.h>
+#include <dlfcn.h>
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
 #include <poll.h>
@@ -224,6 +226,22 @@ static void agl_apply_window(EGLSurface *surface, ANativeWindow **window,
         return;
     }
 
+    {
+        typedef int32_t (*set_dataspace_fn)(ANativeWindow *, int32_t);
+        static set_dataspace_fn set_dataspace;
+        static bool probed_dataspace;
+        if (!probed_dataspace) {
+            probed_dataspace = true;
+            void *nw = dlopen("libnativewindow.so", RTLD_LAZY);
+            if (nw) {
+                set_dataspace = (set_dataspace_fn)dlsym(
+                    nw, "ANativeWindow_setBuffersDataSpace");
+            }
+        }
+        if (set_dataspace) {
+            set_dataspace(next, ADATASPACE_SRGB);
+        }
+    }
     *surface = eglCreateWindowSurface(qemu_egl_display, qemu_egl_config,
                                       next, NULL);
     if (*surface == EGL_NO_SURFACE ||
@@ -616,16 +634,29 @@ static void *agl_render_thread(void *opaque)
                      &viewport_width, &viewport_height);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
         glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glViewport(0, 0, window_width, window_height);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+        /* Keep output alpha locked at 1.0 even if EGL fell back to RGBA_8888,
+         * preventing XRGB8888 undefined alpha bytes or cursor alpha from
+         * triggering translucent SurfaceFlinger blending ("milky haze"). */
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
         if (frame.scanout) {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, source_fbo);
-            glFramebufferTexture2D(GL_READ_FRAMEBUFFER,
-                                   GL_COLOR_ATTACHMENT0,
-                                   GL_TEXTURE_2D, source_texture, 0);
-            if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) ==
-                GL_FRAMEBUFFER_COMPLETE) {
+            GLint swizzle_r = GL_RED;
+            glBindTexture(GL_TEXTURE_2D, source_texture);
+            glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, &swizzle_r);
+            bool use_blit = (swizzle_r == GL_RED);
+            if (use_blit) {
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, source_fbo);
+                glFramebufferTexture2D(GL_READ_FRAMEBUFFER,
+                                       GL_COLOR_ATTACHMENT0,
+                                       GL_TEXTURE_2D, source_texture, 0);
+                use_blit = (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) ==
+                            GL_FRAMEBUFFER_COMPLETE);
+            }
+            if (use_blit) {
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
                 glBlitFramebuffer(src_x1, src_y1, src_x2, src_y2,
                                   viewport_x, viewport_y,
@@ -633,8 +664,9 @@ static void *agl_render_thread(void *opaque)
                                   viewport_y + viewport_height,
                                   GL_COLOR_BUFFER_BIT, GL_LINEAR);
             } else {
-                /* Fallback for Android EGL drivers that reject dma-buf
-                 * EGLImage textures as FBO read attachments. */
+                /* Fallback for swizzled AFBC textures (glBlitFramebuffer
+                 * ignores GL_TEXTURE_SWIZZLE_*) or drivers that reject
+                 * dma-buf EGLImage textures as FBO read attachments. */
                 glBindFramebuffer(GL_FRAMEBUFFER, 0);
                 glViewport(viewport_x, viewport_y,
                            viewport_width, viewport_height);
@@ -667,6 +699,7 @@ static void *agl_render_thread(void *opaque)
             egl_texture_blend(gls, &win_fb, &cursor_fb, false,
                               cursor_x, cursor_y, scale_x, scale_y);
         }
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         pthread_mutex_lock(&agl.lock);
         /* Only discard swap if the Android Surface/window itself changed;
          * discarding on frame_serial mismatch drops completed frames whenever
@@ -1144,6 +1177,18 @@ static void agl_display_early_init(DisplayOptions *options)
 
 static bool agl_egl_init(Error **errp)
 {
+    /* Prefer opaque RGBX_8888 (WINDOW_FORMAT_RGBX_8888 = 2) so Android
+     * SurfaceFlinger marks the VM SurfaceView isOpaque=true (zero alpha
+     * blending over underlying activities/overlays). */
+    static const EGLint config_attrs_rgbx8888[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 0,
+        EGL_NONE,
+    };
     static const EGLint config_attrs_8888[] = {
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
@@ -1183,14 +1228,40 @@ static bool agl_egl_init(Error **errp)
                    qemu_egl_get_error_string());
         return false;
     }
-    if (!eglChooseConfig(qemu_egl_display, config_attrs_8888, &qemu_egl_config,
-                         1, &count) || count != 1) {
-        if (!eglChooseConfig(qemu_egl_display, config_attrs_fallback,
-                             &qemu_egl_config, 1, &count) || count != 1) {
-            error_setg(errp, "egl: config selection failed: %s",
-                       qemu_egl_get_error_string());
-            return false;
+    /* EGL spec ignores EGL_NATIVE_VISUAL_ID inside eglChooseConfig, so inspect
+     * all R8G8B8A0 configs and pick WINDOW_FORMAT_RGBX_8888 (32-bit opaque). */
+    bool picked_rgbx = false;
+    EGLConfig cfgs[32];
+    if (eglChooseConfig(qemu_egl_display, config_attrs_rgbx8888,
+                        cfgs, ARRAY_SIZE(cfgs), &count) && count > 0) {
+        for (EGLint i = 0; i < count; i++) {
+            EGLint vis = 0, a = -1;
+            eglGetConfigAttrib(qemu_egl_display, cfgs[i], EGL_NATIVE_VISUAL_ID, &vis);
+            eglGetConfigAttrib(qemu_egl_display, cfgs[i], EGL_ALPHA_SIZE, &a);
+            if (vis == WINDOW_FORMAT_RGBX_8888 && a == 0) {
+                qemu_egl_config = cfgs[i];
+                picked_rgbx = true;
+                break;
+            }
         }
+    }
+    if (!picked_rgbx) {
+        if (!eglChooseConfig(qemu_egl_display, config_attrs_8888,
+                             &qemu_egl_config, 1, &count) || count != 1) {
+            if (!eglChooseConfig(qemu_egl_display, config_attrs_fallback,
+                                 &qemu_egl_config, 1, &count) || count != 1) {
+                error_setg(errp, "egl: config selection failed: %s",
+                           qemu_egl_get_error_string());
+                return false;
+            }
+        }
+    }
+    {
+        EGLint alpha = -1, vis = -1;
+        eglGetConfigAttrib(qemu_egl_display, qemu_egl_config, EGL_ALPHA_SIZE, &alpha);
+        eglGetConfigAttrib(qemu_egl_display, qemu_egl_config, EGL_NATIVE_VISUAL_ID, &vis);
+        gz_report("AGL: EGL %d.%d config alpha=%d visual=%d (sRGB dataspace)",
+                  major, minor, alpha, vis);
     }
     qemu_egl_rn_ctx = eglCreateContext(qemu_egl_display, qemu_egl_config,
                                        EGL_NO_CONTEXT, context_attrs);
