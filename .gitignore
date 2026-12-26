@@ -1,5 +1,6 @@
 /GNUmakefile
 /build/
+/build-android/
 /roms/hexagon-firmware-build/
 /.cache/
 /.vscode/

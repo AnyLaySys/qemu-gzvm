@@ -17,6 +17,11 @@ for file in "$out"/{qemu-img,qemu-io,qemu-system-aarch64,libqemu-gzvm.so} "$jni/
         grep -aqF "$fmt" "$file" || { echo "$file lacks $fmt" >&2; exit 1; }
     done
 done
+# virtio-gpu-kbase must be linked into the binary (no --enable-modules); both
+# GPU paths (Mali native context + VirGL fallback) must ship together.
+for file in "$out"/{qemu-system-aarch64,libqemu-gzvm.so} "$jni/libqemu-gzvm.so"; do
+    grep -aqF "virtio-gpu-kbase-pci" "$file" || { echo "$file lacks virtio-gpu-kbase-pci" >&2; exit 1; }
+done
 for file in "$out"/{qemu-system-aarch64,libqemu-gzvm.so} "$jni/libqemu-gzvm.so"; do
     for feature in GZVM_PHONE_PLACEMENT ramfb virtio-{blk,scsi,net,rng,balloon,serial,gpu-gl,keyboard,tablet,mouse,sound}-pci \
                    qemu-xhci usb-kbd usb-tablet usb-storage nvme ich9-ahci; do

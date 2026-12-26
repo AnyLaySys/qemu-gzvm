@@ -64,14 +64,16 @@ static void gzvm_signal_diagnostic(int sig, siginfo_t *si, void *ctx)
                    sig == SIGBUS ? "SIGBUS" : "?", si->si_addr,
                    si->si_code);
     if (len > 0) {
-        write(STDERR_FILENO, buf, len);
+        ssize_t ignored = write(STDERR_FILENO, buf, len);
+        (void)ignored;
     }
     if (uc) {
         len = snprintf(buf, sizeof(buf), "PC: 0x%llx\nLR: 0x%llx\n",
                        (unsigned long long)uc->uc_mcontext.pc,
                        (unsigned long long)uc->uc_mcontext.regs[30]);
         if (len > 0) {
-            write(STDERR_FILENO, buf, len);
+            ssize_t ignored = write(STDERR_FILENO, buf, len);
+            (void)ignored;
         }
     }
 }

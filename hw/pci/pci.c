@@ -38,6 +38,7 @@
 #include "migration/vmstate.h"
 #include "net/net.h"
 #include "qemu/base-arch-defs.h"
+#include "system/gzvm.h"
 #include "system/numa.h"
 #include "system/runstate.h"
 #include "system/system.h"
@@ -1541,6 +1542,22 @@ void pci_register_bar(PCIDevice *pci_dev, int region_num,
     hdr_type =
         pci_dev->config[PCI_HEADER_TYPE] & ~PCI_HEADER_TYPE_MULTI_FUNCTION;
     assert(hdr_type != PCI_HEADER_TYPE_BRIDGE || region_num < 2);
+
+    /*
+     * Under GZVM, unmapped MMIO register traps above 4 GiB trigger EL2
+     * GZVM_EXIT_INTERNAL_ERROR, whereas Stage-2 RAM memslots (such as
+     * virtio-gpu-kbase 64-bit hostmem BAR4) work above 4 GiB. Force all
+     * non-RAM PCI MMIO register BARs (e.g. qemu-xhci, virtio modern BAR)
+     * to 32-bit so EDK2/Linux keep them inside MMIO32 when MMIO64 is enabled.
+     */
+    if (gzvm_enabled() &&
+        !(type & PCI_BASE_ADDRESS_SPACE_IO) &&
+        (type & PCI_BASE_ADDRESS_MEM_TYPE_64) &&
+        size < (1ULL << 32) &&
+        !memory_region_is_ram(memory) &&
+        (!memory->name || strcmp(memory->name, "virtio-gpu-hostmem") != 0)) {
+        type &= ~PCI_BASE_ADDRESS_MEM_TYPE_64;
+    }
 
     r = &pci_dev->io_regions[region_num];
     assert(!r->size);

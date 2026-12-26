@@ -1452,6 +1452,12 @@ if not get_option('rutabaga_gfx').auto() or have_system or have_vhost_user_gpu
                          method: 'pkg-config',
                          required: get_option('rutabaga_gfx'))
 endif
+virtio_kbase = not_found
+if not get_option('virtio_kbase').auto() or have_system
+  virtio_kbase = dependency('virtio-kbase',
+                            method: 'pkg-config',
+                            required: get_option('virtio_kbase'))
+endif
 blkio = not_found
 if not get_option('blkio').auto() or have_block
   blkio = dependency('blkio',
@@ -5028,6 +5034,7 @@ summary(summary_info, bool_yn: true, section: 'User interface')
 summary_info = {}
 summary_info += {'VirGL support':     virgl}
 summary_info += {'Rutabaga support':  rutabaga}
+summary_info += {'VirtIO-Kbase':      virtio_kbase}
 summary(summary_info, bool_yn: true, section: 'Graphics backends')
 
 # Audio backends

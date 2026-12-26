@@ -114,13 +114,13 @@ static int gzvm_cpu_exec(CPUState *cpu)
         if (run_errno == EINTR || run_errno == EAGAIN) {
             gzvm_eat_signals(cpu);
             if (run_errno == EINTR && run->exit_reason == GZVM_EXIT_MMIO &&
-                !run->mmio.is_write && run->mmio.size &&
+                run->mmio.size &&
                 run->mmio.size <= sizeof(run->mmio.data) &&
                 (previous_exit != GZVM_EXIT_MMIO ||
                  previous_mmio.phys_addr != run->mmio.phys_addr ||
                  previous_mmio.size != run->mmio.size ||
                  previous_mmio.reg_nr != run->mmio.reg_nr ||
-                 previous_mmio.is_write ||
+                 previous_mmio.is_write != run->mmio.is_write ||
                  memcmp(previous_mmio.data, run->mmio.data, run->mmio.size))) {
                 uint8_t stale = run->mmio.data[0];
                 int result = gzvm_handle_mmio_exit(cpu, run);

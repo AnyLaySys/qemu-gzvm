@@ -256,13 +256,29 @@ static void gzvm_set_phys_mem_locked(GZVMState *s,
         }
     } else if (section_start < s->ram_base ||
                section_start + section_size > s->ram_base + ms->ram_size) {
-        return;
+        /* Allow dedicated high-GPA hostmem Arena (e.g. virtio-kbase-arena)
+         * to occupy a single gzvm memslot outside main guest RAM. */
+        const char *mr_name = memory_region_name(area);
+        if (!mr_name || strncmp(mr_name, "virtio-kbase-arena", 18) != 0) {
+            return;
+        }
     }
 
     section_hva = memory_region_get_ram_ptr(area) +
                   section->offset_within_region;
 
     if (!add) {
+        const char *mr_name = memory_region_name(area);
+        if (mr_name && strncmp(mr_name, "virtio-kbase-arena", 18) == 0) {
+            /*
+             * GenieZone does not support removing/overwriting a live memslot
+             * (returns EFAULT). During PCI BAR sizing/re-enable, keep the
+             * Arena slot pinned so re-add at the same GPA is a no-op.
+             */
+            gz_report("gzvm: virtio-kbase-arena kept mapped at GPA=0x%" PRIx64
+                      " size=0x%" PRIx64, section_start, section_size);
+            return;
+        }
         slot = gzvm_find_matching_slot_locked(s, section_start, section_size,
                                                section_hva);
         if (slot) {
@@ -281,7 +297,13 @@ static void gzvm_set_phys_mem_locked(GZVMState *s,
         flags = GZVM_USER_MEM_REGION_PROTECT_FW;
     }
 
-    gzvm_add_mem(s, section, flags);
+    if (gzvm_add_mem(s, section, flags) == 0) {
+        const char *mr_name = memory_region_name(area);
+        if (mr_name && strncmp(mr_name, "virtio-kbase-arena", 18) == 0) {
+            gz_report("gzvm: virtio-kbase-arena registered at GPA=0x%" PRIx64
+                      " size=0x%" PRIx64, section_start, section_size);
+        }
+    }
 }
 
 static void gzvm_region_add(MemoryListener *listener, MemoryRegionSection *section)

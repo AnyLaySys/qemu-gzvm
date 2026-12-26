@@ -2257,11 +2257,22 @@ static void virtio_pci_device_plugged(DeviceState *d, Error **errp)
                                             &notify_pio.cap);
         }
 
-        pci_register_bar(&proxy->pci_dev, proxy->modern_mem_bar_idx,
-                         PCI_BASE_ADDRESS_SPACE_MEMORY |
-                         PCI_BASE_ADDRESS_MEM_PREFETCH |
-                         PCI_BASE_ADDRESS_MEM_TYPE_64,
-                         &proxy->modern_bar);
+        {
+            uint8_t modern_bar_type = PCI_BASE_ADDRESS_SPACE_MEMORY |
+                                      PCI_BASE_ADDRESS_MEM_PREFETCH;
+            /*
+             * Under GZVM, unmapped MMIO traps above 4 GiB trigger EL2
+             * INTERNAL_ERROR, while Stage-2 RAM memslots (such as
+             * virtio-gpu-kbase 64-bit hostmem BAR4) work above 4 GiB.
+             * Keep VirtIO modern MMIO register BARs 32-bit so they always
+             * stay inside MMIO32 (< 0x40000000) when MMIO64 is enabled.
+             */
+            if (!gzvm_enabled()) {
+                modern_bar_type |= PCI_BASE_ADDRESS_MEM_TYPE_64;
+            }
+            pci_register_bar(&proxy->pci_dev, proxy->modern_mem_bar_idx,
+                             modern_bar_type, &proxy->modern_bar);
+        }
 
         proxy->config_cap = virtio_pci_add_mem_cap(proxy, &cfg.cap);
         cfg_mask = (void *)(proxy->pci_dev.wmask + proxy->config_cap);

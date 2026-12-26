@@ -43,6 +43,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(VhostUserGPU, VHOST_USER_GPU)
 #define TYPE_VIRTIO_GPU_RUTABAGA "virtio-gpu-rutabaga-device"
 OBJECT_DECLARE_SIMPLE_TYPE(VirtIOGPURutabaga, VIRTIO_GPU_RUTABAGA)
 
+#define TYPE_VIRTIO_GPU_KBASE "virtio-gpu-kbase-device"
+OBJECT_DECLARE_SIMPLE_TYPE(VirtIOGPUKbase, VIRTIO_GPU_KBASE)
+
 struct virtio_gpu_simple_resource {
     uint32_t resource_id;
     uint32_t width;
@@ -297,6 +300,25 @@ struct VirtIOGPURutabaga {
     bool headless;
     uint32_t num_capsets;
     struct rutabaga *rutabaga;
+};
+
+struct vkbase_device;
+
+struct vkbase_async_fence;
+
+struct VirtIOGPUKbase {
+    VirtIOGPU parent_obj;
+
+    struct vkbase_device *vkdev;
+    MemoryRegion arena_mr;
+    GHashTable *ctxs;
+    GHashTable *res_map;
+    QemuDmaBuf *scanout_dmabuf[VIRTIO_GPU_MAX_SCANOUTS];
+    QLIST_HEAD(, vkbase_async_fence) async_fences;
+    char *mali_dev;
+    bool io_coherent;
+    uint64_t vram_size;
+    bool fence_failed; /* Set until device recreation, including across ctx resets */
 };
 
 /*

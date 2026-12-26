@@ -12,14 +12,21 @@
 #include <android/native_window.h>
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
+#include <poll.h>
+#include <unistd.h>
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "qemu/module.h"
+#include "system/gzvm_report.h"
 #include "system/system.h"
 #include "ui/agl.h"
 #include "ui/console.h"
 #include "ui/egl-helpers.h"
 #include "ui/shader.h"
+#include "ui/dmabuf.h"
+#include "standard-headers/drm/drm_fourcc.h"
+
+static EGLSurface qemu_egl_rn_surface = EGL_NO_SURFACE;
 
 typedef struct AGLState {
     DisplayChangeListener dcl;
@@ -57,6 +64,8 @@ typedef struct AGLState {
     int scanout_width;
     int scanout_height;
     GLsync fence;
+    int pending_native_fence_fd;
+    int native_fence_fd;
     QEMUCursor *cursor;
     uint64_t cursor_serial;
     int cursor_x;
@@ -89,6 +98,7 @@ typedef struct AGLFrame {
     int dirty_w;
     int dirty_h;
     GLsync fence;
+    int native_fence_fd;
     QEMUCursor *cursor;
     uint64_t cursor_serial;
     int cursor_x;
@@ -107,6 +117,8 @@ static AGLState agl = {
     .idle = PTHREAD_COND_INITIALIZER,
     .render_context = EGL_NO_CONTEXT,
     .render_surface = EGL_NO_SURFACE,
+    .pending_native_fence_fd = -1,
+    .native_fence_fd = -1,
 };
 
 static EGLSurface agl_create_pbuffer_surface(void)
@@ -127,6 +139,13 @@ static void agl_signal_locked(GLsync fence)
             glDeleteSync(agl.fence);
         }
         agl.fence = fence;
+    }
+    if (agl.pending_native_fence_fd >= 0) {
+        if (agl.native_fence_fd >= 0) {
+            close(agl.native_fence_fd);
+        }
+        agl.native_fence_fd = agl.pending_native_fence_fd;
+        agl.pending_native_fence_fd = -1;
     }
     agl.frame_serial++;
     pthread_cond_signal(&agl.cond);
@@ -244,6 +263,8 @@ static bool agl_take_frame(AGLFrame *frame)
     agl.dirty_h = 0;
     frame->fence = agl.fence;
     agl.fence = NULL;
+    frame->native_fence_fd = agl.native_fence_fd;
+    agl.native_fence_fd = -1;
     frame->cursor = agl.cursor ? cursor_ref(agl.cursor) : NULL;
     frame->cursor_serial = agl.cursor_serial;
     frame->cursor_x = agl.cursor_x;
@@ -300,7 +321,9 @@ static bool agl_image_format(pixman_format_code_t format, GLenum *gl_format,
 }
 
 static bool agl_upload_image(const AGLFrame *frame, GLuint texture,
-                             uint64_t *image_serial)
+                             uint64_t *image_serial,
+                             int *tex_width, int *tex_height,
+                             GLint *tex_internal)
 {
     GLenum format;
     GLenum type;
@@ -333,12 +356,21 @@ static bool agl_upload_image(const AGLFrame *frame, GLuint texture,
     glPixelStorei(GL_UNPACK_ALIGNMENT, bpp == 2 ? 2 : 4);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / bpp);
     if (*image_serial != frame->image_serial) {
-        glTexImage2D(GL_TEXTURE_2D, 0, internal, width, height, 0,
-                     format, type, data);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (*tex_width != width || *tex_height != height ||
+            *tex_internal != internal) {
+            glTexImage2D(GL_TEXTURE_2D, 0, internal, width, height, 0,
+                         format, type, data);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            *tex_width = width;
+            *tex_height = height;
+            *tex_internal = internal;
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height,
+                            format, type, data);
+        }
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R,
                         swap_rb ? GL_BLUE : GL_RED);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
@@ -426,6 +458,9 @@ static void *agl_render_thread(void *opaque)
     GLuint source_fbo = 0;
     GLuint image_texture = 0;
     GLuint cursor_texture = 0;
+    int image_tex_width = 0;
+    int image_tex_height = 0;
+    GLint image_tex_internal = 0;
     egl_fb win_fb = EGL_FB_INIT;
     egl_fb cursor_fb = EGL_FB_INIT;
     QemuGLShader *gls = NULL;
@@ -464,12 +499,18 @@ static void *agl_render_thread(void *opaque)
         agl_apply_window(&surface, &window, &window_serial);
         if (surface == EGL_NO_SURFACE || !window) {
             GLsync fence;
+            int nfd;
 
             pthread_mutex_lock(&agl.lock);
             rendered_serial = agl.frame_serial;
             fence = agl.fence;
             agl.fence = NULL;
+            nfd = agl.native_fence_fd;
+            agl.native_fence_fd = -1;
             pthread_mutex_unlock(&agl.lock);
+            if (nfd >= 0) {
+                close(nfd);
+            }
             if (fence &&
                 eglMakeCurrent(qemu_egl_display, agl.render_surface,
                                agl.render_surface, agl.render_context)) {
@@ -492,6 +533,38 @@ static void *agl_render_thread(void *opaque)
             glGenTextures(1, &cursor_texture);
             gls = qemu_gl_init_shader();
             gl_ready = true;
+        }
+        if (frame.native_fence_fd >= 0) {
+            bool gpu_waited = false;
+#ifdef EGL_ANDROID_native_fence_sync
+            if (epoxy_has_egl_extension(qemu_egl_display,
+                                        "EGL_ANDROID_native_fence_sync") &&
+                epoxy_has_egl_extension(qemu_egl_display,
+                                        "EGL_KHR_wait_sync")) {
+                EGLint fattrs[] = {
+                    EGL_SYNC_NATIVE_FENCE_FD_ANDROID, frame.native_fence_fd,
+                    EGL_NONE,
+                };
+                EGLSyncKHR nsync = eglCreateSyncKHR(
+                    qemu_egl_display, EGL_SYNC_NATIVE_FENCE_ANDROID, fattrs);
+                if (nsync != EGL_NO_SYNC_KHR) {
+                    /* EGL now owns the fd. GPU waits directly without stalling CPU. */
+                    frame.native_fence_fd = -1;
+                    eglWaitSyncKHR(qemu_egl_display, nsync, 0);
+                    eglDestroySyncKHR(qemu_egl_display, nsync);
+                    gpu_waited = true;
+                }
+            }
+#endif
+            if (!gpu_waited && frame.native_fence_fd >= 0) {
+                struct pollfd pfd = {
+                    .fd = frame.native_fence_fd,
+                    .events = POLLIN,
+                };
+                poll(&pfd, 1, 16);
+                close(frame.native_fence_fd);
+                frame.native_fence_fd = -1;
+            }
         }
         if (frame.fence) {
             glWaitSync(frame.fence, 0, GL_TIMEOUT_IGNORED);
@@ -519,7 +592,9 @@ static void *agl_render_thread(void *opaque)
 
         if (!frame.scanout) {
             if (!agl_upload_image(&frame, image_texture,
-                                  &uploaded_image_serial)) {
+                                  &uploaded_image_serial,
+                                  &image_tex_width, &image_tex_height,
+                                  &image_tex_internal)) {
                 goto frame_done;
             }
             source_texture = image_texture;
@@ -549,16 +624,23 @@ static void *agl_render_thread(void *opaque)
             glFramebufferTexture2D(GL_READ_FRAMEBUFFER,
                                    GL_COLOR_ATTACHMENT0,
                                    GL_TEXTURE_2D, source_texture, 0);
-            if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) !=
+            if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) ==
                 GL_FRAMEBUFFER_COMPLETE) {
-                goto frame_done;
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+                glBlitFramebuffer(src_x1, src_y1, src_x2, src_y2,
+                                  viewport_x, viewport_y,
+                                  viewport_x + viewport_width,
+                                  viewport_y + viewport_height,
+                                  GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            } else {
+                /* Fallback for Android EGL drivers that reject dma-buf
+                 * EGLImage textures as FBO read attachments. */
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                glViewport(viewport_x, viewport_y,
+                           viewport_width, viewport_height);
+                glBindTexture(GL_TEXTURE_2D, source_texture);
+                qemu_gl_run_texture_blit(gls, frame.y0_top);
             }
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            glBlitFramebuffer(src_x1, src_y1, src_x2, src_y2,
-                              viewport_x, viewport_y,
-                              viewport_x + viewport_width,
-                              viewport_y + viewport_height,
-                              GL_COLOR_BUFFER_BIT, GL_LINEAR);
         } else {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glViewport(viewport_x, viewport_y,
@@ -586,8 +668,10 @@ static void *agl_render_thread(void *opaque)
                               cursor_x, cursor_y, scale_x, scale_y);
         }
         pthread_mutex_lock(&agl.lock);
-        stale = frame.serial != agl.frame_serial ||
-            window_serial != agl.window_serial;
+        /* Only discard swap if the Android Surface/window itself changed;
+         * discarding on frame_serial mismatch drops completed frames whenever
+         * touch/cursor events arrive mid-upload, causing flicker and stutter. */
+        stale = window_serial != agl.window_serial;
         pthread_mutex_unlock(&agl.lock);
         if (stale) {
             goto frame_done;
@@ -608,6 +692,10 @@ static void *agl_render_thread(void *opaque)
         pthread_mutex_unlock(&agl.lock);
 
 frame_done:
+        if (frame.native_fence_fd >= 0) {
+            close(frame.native_fence_fd);
+            frame.native_fence_fd = -1;
+        }
         if (frame.fence) {
             if (eglGetCurrentContext() != EGL_NO_CONTEXT ||
                 eglMakeCurrent(qemu_egl_display, agl.render_surface,
@@ -770,9 +858,6 @@ static void agl_gl_scanout_texture(DisplayChangeListener *dcl,
     GLsync fence = agl_create_fence();
 
     pthread_mutex_lock(&agl.lock);
-    while (agl.rendering && !agl.stopping) {
-        pthread_cond_wait(&agl.idle, &agl.lock);
-    }
     if (agl.stopping) {
         pthread_mutex_unlock(&agl.lock);
         if (fence) {
@@ -790,6 +875,145 @@ static void agl_gl_scanout_texture(DisplayChangeListener *dcl,
     agl.scanout_height = h;
     agl_signal_locked(fence);
     pthread_mutex_unlock(&agl.lock);
+}
+
+static void agl_gl_scanout_dmabuf(DisplayChangeListener *dcl,
+                                  QemuDmaBuf *dmabuf)
+{
+    uint32_t tex = qemu_dmabuf_get_texture(dmabuf);
+
+    if (!tex) {
+        int nfds = 0, noffsets = 0, nstrides = 0;
+        const int *fds = qemu_dmabuf_get_fds(dmabuf, &nfds);
+        const uint32_t *offsets = qemu_dmabuf_get_offsets(dmabuf, &noffsets);
+        const uint32_t *strides = qemu_dmabuf_get_strides(dmabuf, &nstrides);
+
+        /* Note: Android Mali libEGL supports EGL_LINUX_DMA_BUF_EXT natively
+         * even when it omits "EGL_EXT_image_dma_buf_import" from eglQueryString;
+         * attempt eglCreateImageKHR directly and check the returned image. */
+        if (nfds < 1 || fds[0] < 0 || noffsets < 1 || nstrides < 1) {
+            gz_report("AGL: invalid dma-buf scanout metadata (nfds=%d)", nfds);
+            return;
+        }
+
+        uint64_t modifier = qemu_dmabuf_get_modifier(dmabuf);
+        uint32_t fourcc = qemu_dmabuf_get_fourcc(dmabuf);
+        bool has_mod = (modifier != DRM_FORMAT_MOD_INVALID &&
+                        modifier != DRM_FORMAT_MOD_LINEAR);
+        bool swap_rb = false;
+        EGLint attrs[20];
+        int n = 0;
+
+        attrs[n++] = EGL_WIDTH;
+        attrs[n++] = (EGLint)qemu_dmabuf_get_backing_width(dmabuf);
+        attrs[n++] = EGL_HEIGHT;
+        attrs[n++] = (EGLint)qemu_dmabuf_get_backing_height(dmabuf);
+        int fourcc_idx = n + 1;
+        attrs[n++] = EGL_LINUX_DRM_FOURCC_EXT;
+        attrs[n++] = (EGLint)fourcc;
+        attrs[n++] = EGL_DMA_BUF_PLANE0_FD_EXT;
+        attrs[n++] = fds[0];
+        attrs[n++] = EGL_DMA_BUF_PLANE0_OFFSET_EXT;
+        attrs[n++] = (EGLint)offsets[0];
+        attrs[n++] = EGL_DMA_BUF_PLANE0_PITCH_EXT;
+        attrs[n++] = (EGLint)strides[0];
+        /* Android libEGL.so omits EGL_EXT_image_dma_buf_import_modifiers from
+         * eglQueryString even though Mali libGLES_mali.so natively supports
+         * AFBC modifiers; pass modifier attributes directly whenever non-linear. */
+        if (has_mod) {
+            attrs[n++] = EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT;
+            attrs[n++] = (EGLint)(modifier & 0xffffffff);
+            attrs[n++] = EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT;
+            attrs[n++] = (EGLint)(modifier >> 32);
+        }
+        attrs[n++] = EGL_NONE;
+
+        /* glGenTextures needs a current context on the main thread */
+        if (eglGetCurrentContext() == EGL_NO_CONTEXT) {
+            eglMakeCurrent(qemu_egl_display, qemu_egl_rn_surface,
+                           qemu_egl_rn_surface, qemu_egl_rn_ctx);
+        }
+        EGLImageKHR img = eglCreateImageKHR(qemu_egl_display, EGL_NO_CONTEXT,
+                                            EGL_LINUX_DMA_BUF_EXT, NULL, attrs);
+        /* Mali libGLES_mali.so supports AFBC on ABGR8888/XBGR8888 but rejects
+         * ARGB8888/XRGB8888 with EGL_BAD_MATCH; retry with R/B swapped fourcc
+         * and restore channel order via GL texture swizzle (AFBC YTR is R/B symmetric). */
+        if (img == EGL_NO_IMAGE_KHR && has_mod &&
+            (fourcc == DRM_FORMAT_XRGB8888 || fourcc == DRM_FORMAT_ARGB8888)) {
+            attrs[fourcc_idx] = (fourcc == DRM_FORMAT_XRGB8888)
+                ? (EGLint)DRM_FORMAT_XBGR8888
+                : (EGLint)DRM_FORMAT_ABGR8888;
+            img = eglCreateImageKHR(qemu_egl_display, EGL_NO_CONTEXT,
+                                    EGL_LINUX_DMA_BUF_EXT, NULL, attrs);
+            if (img != EGL_NO_IMAGE_KHR) {
+                swap_rb = true;
+            }
+        }
+        if (img == EGL_NO_IMAGE_KHR) {
+            gz_report("AGL: eglCreateImageKHR(dma-buf) failed: %s (w=%u h=%u fourcc=0x%x stride=%u mod=0x%" PRIx64 ")",
+                      qemu_egl_get_error_string(),
+                      qemu_dmabuf_get_backing_width(dmabuf),
+                      qemu_dmabuf_get_backing_height(dmabuf),
+                      fourcc, strides[0], modifier);
+            return;
+        }
+
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (swap_rb) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+        }
+        glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, (GLeglImageOES)img);
+        eglDestroyImageKHR(qemu_egl_display, img);
+        qemu_dmabuf_set_texture(dmabuf, tex);
+        gz_report("AGL: imported dma-buf zero-copy tex=%u %ux%u fourcc=0x%x stride=%u mod=0x%" PRIx64 "%s",
+                  tex, qemu_dmabuf_get_backing_width(dmabuf),
+                  qemu_dmabuf_get_backing_height(dmabuf),
+                  fourcc, strides[0], modifier, swap_rb ? " (rb-swizzle)" : "");
+    }
+
+    agl_gl_scanout_texture(dcl, tex,
+                           qemu_dmabuf_get_y0_top(dmabuf),
+                           qemu_dmabuf_get_backing_width(dmabuf),
+                           qemu_dmabuf_get_backing_height(dmabuf),
+                           qemu_dmabuf_get_x(dmabuf),
+                           qemu_dmabuf_get_y(dmabuf),
+                           qemu_dmabuf_get_width(dmabuf),
+                           qemu_dmabuf_get_height(dmabuf),
+                           NULL);
+}
+
+static void agl_gl_release_dmabuf(DisplayChangeListener *dcl,
+                                  QemuDmaBuf *dmabuf)
+{
+    uint32_t tex = qemu_dmabuf_get_texture(dmabuf);
+
+    if (tex) {
+        /*
+         * The presenter thread samples this texture asynchronously; make
+         * sure it is neither selected nor mid-frame before deleting it.
+         */
+        pthread_mutex_lock(&agl.lock);
+        if (agl.scanout_texture == tex) {
+            agl.scanout = false;
+            agl.scanout_texture = 0;
+        }
+        while (agl.rendering && !agl.stopping) {
+            pthread_cond_wait(&agl.idle, &agl.lock);
+        }
+        pthread_mutex_unlock(&agl.lock);
+        if (eglGetCurrentContext() == EGL_NO_CONTEXT) {
+            eglMakeCurrent(qemu_egl_display, qemu_egl_rn_surface,
+                           qemu_egl_rn_surface, qemu_egl_rn_ctx);
+        }
+        glDeleteTextures(1, &tex);
+        qemu_dmabuf_set_texture(dmabuf, 0);
+    }
 }
 
 static void agl_gl_update(DisplayChangeListener *dcl,
@@ -898,6 +1122,8 @@ static const DisplayChangeListenerOps agl_dcl_ops = {
     .dpy_cursor_define = agl_cursor_define,
     .dpy_gl_scanout_disable = agl_gl_scanout_disable,
     .dpy_gl_scanout_texture = agl_gl_scanout_texture,
+    .dpy_gl_scanout_dmabuf = agl_gl_scanout_dmabuf,
+    .dpy_gl_release_dmabuf = agl_gl_release_dmabuf,
     .dpy_gl_update = agl_gl_update,
 };
 
@@ -916,11 +1142,18 @@ static void agl_display_early_init(DisplayOptions *options)
     display_opengl = 1;
 }
 
-static EGLSurface qemu_egl_rn_surface = EGL_NO_SURFACE;
-
 static bool agl_egl_init(Error **errp)
 {
-    static const EGLint config_attrs[] = {
+    static const EGLint config_attrs_8888[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_NONE,
+    };
+    static const EGLint config_attrs_fallback[] = {
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
         EGL_RED_SIZE, 5,
@@ -940,17 +1173,24 @@ static bool agl_egl_init(Error **errp)
     };
     EGLint major;
     EGLint minor;
-    EGLint count;
+    EGLint count = 0;
 
     qemu_egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (qemu_egl_display == EGL_NO_DISPLAY ||
         !eglInitialize(qemu_egl_display, &major, &minor) ||
-        !eglBindAPI(EGL_OPENGL_ES_API) ||
-        !eglChooseConfig(qemu_egl_display, config_attrs, &qemu_egl_config,
-                         1, &count) || count != 1) {
+        !eglBindAPI(EGL_OPENGL_ES_API)) {
         error_setg(errp, "egl: initialization failed: %s",
                    qemu_egl_get_error_string());
         return false;
+    }
+    if (!eglChooseConfig(qemu_egl_display, config_attrs_8888, &qemu_egl_config,
+                         1, &count) || count != 1) {
+        if (!eglChooseConfig(qemu_egl_display, config_attrs_fallback,
+                             &qemu_egl_config, 1, &count) || count != 1) {
+            error_setg(errp, "egl: config selection failed: %s",
+                       qemu_egl_get_error_string());
+            return false;
+        }
     }
     qemu_egl_rn_ctx = eglCreateContext(qemu_egl_display, qemu_egl_config,
                                        EGL_NO_CONTEXT, context_attrs);
@@ -1040,6 +1280,19 @@ static void agl_register(void)
 
 type_init(agl_register);
 
+void agl_set_pending_fence(int fd)
+{
+    if (fd < 0) {
+        return;
+    }
+    pthread_mutex_lock(&agl.lock);
+    if (agl.pending_native_fence_fd >= 0) {
+        close(agl.pending_native_fence_fd);
+    }
+    agl.pending_native_fence_fd = fd;
+    pthread_mutex_unlock(&agl.lock);
+}
+
 void agl_set_window(ANativeWindow *window, uint32_t refresh_rate)
 {
     ANativeWindow *old;
@@ -1098,6 +1351,14 @@ void agl_cleanup(void)
         agl.thread_started = false;
     }
     pthread_mutex_lock(&agl.lock);
+    if (agl.pending_native_fence_fd >= 0) {
+        close(agl.pending_native_fence_fd);
+        agl.pending_native_fence_fd = -1;
+    }
+    if (agl.native_fence_fd >= 0) {
+        close(agl.native_fence_fd);
+        agl.native_fence_fd = -1;
+    }
     window = agl.pending_window;
     agl.pending_window = NULL;
     image = agl.image;

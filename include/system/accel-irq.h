@@ -12,17 +12,22 @@
 #ifndef SYSTEM_ACCEL_IRQ_H
 #define SYSTEM_ACCEL_IRQ_H
 #include "hw/pci/msi.h"
+#include "system/gzvm.h"
 #include "system/kvm.h"
 #include "system/mshv.h"
 
 static inline bool accel_msi_via_irqfd_enabled(void)
 {
-    return mshv_msi_via_irqfd_enabled() || kvm_msi_via_irqfd_enabled();
+    return gzvm_msi_via_irqfd_enabled() ||
+           mshv_msi_via_irqfd_enabled() ||
+           kvm_msi_via_irqfd_enabled();
 }
 
 static inline bool accel_irqchip_is_split(void)
 {
-    return mshv_msi_via_irqfd_enabled() || kvm_irqchip_is_split();
+    return gzvm_msi_via_irqfd_enabled() ||
+           mshv_msi_via_irqfd_enabled() ||
+           kvm_irqchip_is_split();
 }
 
 AccelRouteChange accel_irqchip_begin_route_changes(void);

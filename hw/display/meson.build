@@ -93,6 +93,13 @@ if config_all_devices.has_key('CONFIG_VIRTIO_GPU')
                                if_true: [files('virtio-gpu-rutabaga.c'), pixman])
     hw_display_modules += {'virtio-gpu-rutabaga': virtio_gpu_rutabaga_ss}
   endif
+
+  if virtio_kbase.found()
+    virtio_gpu_kbase_ss = ss.source_set()
+    virtio_gpu_kbase_ss.add(when: ['CONFIG_VIRTIO_GPU', virtio_kbase],
+                            if_true: [files('virtio-gpu-kbase.c'), pixman, virtio_kbase])
+    hw_display_modules += {'virtio-gpu-kbase': virtio_gpu_kbase_ss}
+  endif
 endif
 
 if config_all_devices.has_key('CONFIG_VIRTIO_PCI')
@@ -114,6 +121,13 @@ if config_all_devices.has_key('CONFIG_VIRTIO_PCI')
     virtio_gpu_pci_rutabaga_ss.add(when: ['CONFIG_VIRTIO_GPU', 'CONFIG_VIRTIO_PCI', rutabaga],
                                    if_true: [files('virtio-gpu-pci-rutabaga.c'), pixman])
     hw_display_modules += {'virtio-gpu-pci-rutabaga': virtio_gpu_pci_rutabaga_ss}
+  endif
+
+  if virtio_kbase.found()
+    virtio_gpu_pci_kbase_ss = ss.source_set()
+    virtio_gpu_pci_kbase_ss.add(when: ['CONFIG_VIRTIO_GPU', 'CONFIG_VIRTIO_PCI', virtio_kbase],
+                                if_true: [files('virtio-gpu-pci-kbase.c'), pixman, virtio_kbase])
+    hw_display_modules += {'virtio-gpu-pci-kbase': virtio_gpu_pci_kbase_ss}
   endif
 endif
 

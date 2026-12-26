@@ -11,12 +11,191 @@
 #include <sys/ioctl.h>
 #include "qapi/error.h"
 #include "qemu/error-report.h"
+#include "hw/pci/msi.h"
+#include "hw/pci/msix.h"
 #include "system/memory.h"
 #include "qemu/event_notifier.h"
 #include "system/gzvm.h"
 #include "system/gzvm_int.h"
 #include "linux-headers/linux/gzvm.h"
 #include "gzvm-internal.h"
+
+#define GZVM_MAX_MSI_ROUTES        256
+#define GZVM_MAX_ROUTE_NOTIFIERS   16
+#define GZVM_GIC_INTERNAL          32
+
+typedef struct GZVMMSIRoute {
+    bool in_use;
+    int spi; /* GZVM SPI index (intid - 32), or -1 if unprogrammed */
+    int nr_notifiers;
+    EventNotifier *notifiers[GZVM_MAX_ROUTE_NOTIFIERS];
+    EventNotifier *resamples[GZVM_MAX_ROUTE_NOTIFIERS];
+} GZVMMSIRoute;
+
+static GZVMMSIRoute gzvm_msi_routes[GZVM_MAX_MSI_ROUTES];
+
+static int gzvm_msi_msg_to_spi(MSIMessage msg)
+{
+    AccelState *accel = current_accel();
+    GZVMState *s = accel ? GZVM_STATE(accel) : NULL;
+    int spi;
+
+    if (!s || !s->msi_vectors || !msg.address) {
+        return -1;
+    }
+    spi = (int)(msg.data & 0x3ff) - GZVM_GIC_INTERNAL;
+    if (spi < GZVM_MSI_SPI_BASE ||
+        spi >= GZVM_MSI_SPI_BASE + (int)s->msi_vectors) {
+        return -1;
+    }
+    return spi;
+}
+
+bool gzvm_msi_via_irqfd_enabled(void)
+{
+    static int enabled = -1;
+
+    if (!gzvm_enabled()) {
+        return false;
+    }
+    if (enabled < 0) {
+        const char *val = getenv("GZVM_MSI_IRQFD");
+        enabled = !(val && (!strcmp(val, "off") || !strcmp(val, "0")));
+    }
+    return enabled != 0;
+}
+
+int gzvm_irqchip_add_msi_route(int vector, PCIDevice *dev)
+{
+    MSIMessage msg = { 0 };
+
+    if (dev) {
+        if (msix_enabled(dev)) {
+            msg = msix_get_message(dev, vector);
+        } else if (msi_enabled(dev)) {
+            msg = msi_get_message(dev, vector);
+        }
+    }
+
+    for (int i = 0; i < GZVM_MAX_MSI_ROUTES; i++) {
+        if (!gzvm_msi_routes[i].in_use) {
+            memset(&gzvm_msi_routes[i], 0, sizeof(gzvm_msi_routes[i]));
+            gzvm_msi_routes[i].in_use = true;
+            gzvm_msi_routes[i].spi = gzvm_msi_msg_to_spi(msg);
+            return i;
+        }
+    }
+    return -ENOSPC;
+}
+
+int gzvm_irqchip_update_msi_route(int virq, MSIMessage msg, PCIDevice *dev)
+{
+    int new_spi;
+
+    if (virq < 0 || virq >= GZVM_MAX_MSI_ROUTES ||
+        !gzvm_msi_routes[virq].in_use) {
+        return -EINVAL;
+    }
+
+    new_spi = gzvm_msi_msg_to_spi(msg);
+    if (new_spi == gzvm_msi_routes[virq].spi) {
+        return 0;
+    }
+
+    GZVMMSIRoute *rt = &gzvm_msi_routes[virq];
+    if (rt->spi >= 0) {
+        for (int i = 0; i < rt->nr_notifiers; i++) {
+            gzvm_remove_irqfd(rt->notifiers[i], rt->spi);
+        }
+    }
+    rt->spi = new_spi;
+    if (new_spi >= 0) {
+        for (int i = 0; i < rt->nr_notifiers; i++) {
+            bool pending = event_notifier_test_and_clear(rt->notifiers[i]);
+            int r = gzvm_add_irqfd(rt->notifiers[i], rt->resamples[i], new_spi);
+            if (r < 0) {
+                gz_report("gzvm: update MSI irqfd virq=%d spi=%d failed: %s",
+                          virq, new_spi, strerror(errno));
+                return r;
+            }
+            if (pending) {
+                event_notifier_set(rt->notifiers[i]);
+            }
+        }
+    }
+    return 0;
+}
+
+void gzvm_irqchip_release_virq(int virq)
+{
+    if (virq < 0 || virq >= GZVM_MAX_MSI_ROUTES ||
+        !gzvm_msi_routes[virq].in_use) {
+        return;
+    }
+    GZVMMSIRoute *rt = &gzvm_msi_routes[virq];
+    if (rt->spi >= 0) {
+        for (int i = 0; i < rt->nr_notifiers; i++) {
+            gzvm_remove_irqfd(rt->notifiers[i], rt->spi);
+        }
+    }
+    memset(rt, 0, sizeof(*rt));
+    rt->spi = -1;
+}
+
+int gzvm_irqchip_add_irqfd_notifier_gsi(EventNotifier *n, EventNotifier *rn,
+                                        int virq)
+{
+    if (virq < 0 || virq >= GZVM_MAX_MSI_ROUTES ||
+        !gzvm_msi_routes[virq].in_use) {
+        return -EINVAL;
+    }
+    GZVMMSIRoute *rt = &gzvm_msi_routes[virq];
+    for (int i = 0; i < rt->nr_notifiers; i++) {
+        if (rt->notifiers[i] == n) {
+            return 0;
+        }
+    }
+    if (rt->nr_notifiers >= GZVM_MAX_ROUTE_NOTIFIERS) {
+        return -ENOSPC;
+    }
+    if (rt->spi >= 0) {
+        /* MTK gzvm_irqfd_assign() ignores vfs_poll() return value, so any
+         * eventfd already signaled before assign would be lost forever. */
+        bool pending = event_notifier_test_and_clear(n);
+        int r = gzvm_add_irqfd(n, rn, rt->spi);
+        if (r < 0) {
+            gz_report("gzvm: add MSI irqfd virq=%d spi=%d failed: %s",
+                      virq, rt->spi, strerror(errno));
+            return r;
+        }
+        if (pending) {
+            event_notifier_set(n);
+        }
+    }
+    rt->notifiers[rt->nr_notifiers] = n;
+    rt->resamples[rt->nr_notifiers] = rn;
+    rt->nr_notifiers++;
+    return 0;
+}
+
+int gzvm_irqchip_remove_irqfd_notifier_gsi(EventNotifier *n, int virq)
+{
+    if (virq < 0 || virq >= GZVM_MAX_MSI_ROUTES ||
+        !gzvm_msi_routes[virq].in_use) {
+        return -EINVAL;
+    }
+    GZVMMSIRoute *rt = &gzvm_msi_routes[virq];
+    for (int i = 0; i < rt->nr_notifiers; i++) {
+        if (rt->notifiers[i] == n) {
+            int ret = (rt->spi >= 0) ? gzvm_remove_irqfd(n, rt->spi) : 0;
+            rt->nr_notifiers--;
+            rt->notifiers[i] = rt->notifiers[rt->nr_notifiers];
+            rt->resamples[i] = rt->resamples[rt->nr_notifiers];
+            return ret;
+        }
+    }
+    return 0;
+}
 
 static int
 gzvm_set_ioeventfd_mmio(int fd, hwaddr addr, uint32_t size, uint64_t data,
@@ -118,6 +297,18 @@ int gzvm_remove_irqfd(EventNotifier *n, int gsi)
 
 void gzvm_cleanup_msi_irqfds(GZVMState *s)
 {
+    for (int i = 0; i < GZVM_MAX_MSI_ROUTES; i++) {
+        GZVMMSIRoute *rt = &gzvm_msi_routes[i];
+        if (rt->in_use) {
+            if (s->vmfd >= 0 && rt->spi >= 0) {
+                for (int j = 0; j < rt->nr_notifiers; j++) {
+                    gzvm_remove_irqfd(rt->notifiers[j], rt->spi);
+                }
+            }
+            memset(rt, 0, sizeof(*rt));
+            rt->spi = -1;
+        }
+    }
     if (!s->msi_notifiers) {
         return;
     }

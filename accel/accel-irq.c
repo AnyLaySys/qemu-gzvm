@@ -13,12 +13,16 @@
 #include "qemu/error-report.h"
 #include "hw/pci/msi.h"
 
+#include "system/gzvm.h"
 #include "system/kvm.h"
 #include "system/mshv.h"
 #include "system/accel-irq.h"
 
 int accel_irqchip_add_msi_route(AccelRouteChange *c, int vector, PCIDevice *dev)
 {
+    if (gzvm_msi_via_irqfd_enabled()) {
+        return gzvm_irqchip_add_msi_route(vector, dev);
+    }
     if (mshv_msi_via_irqfd_enabled()) {
         return mshv_irqchip_add_msi_route(c, vector, dev);
     }
@@ -30,6 +34,9 @@ int accel_irqchip_add_msi_route(AccelRouteChange *c, int vector, PCIDevice *dev)
 
 int accel_irqchip_update_msi_route(int vector, MSIMessage msg, PCIDevice *dev)
 {
+    if (gzvm_msi_via_irqfd_enabled()) {
+        return gzvm_irqchip_update_msi_route(vector, msg, dev);
+    }
     if (mshv_msi_via_irqfd_enabled()) {
         return mshv_irqchip_update_msi_route(vector, msg, dev);
     }
@@ -49,6 +56,9 @@ void accel_irqchip_commit_route_changes(AccelRouteChange *c)
 
 void accel_irqchip_commit_routes(void)
 {
+    if (gzvm_msi_via_irqfd_enabled()) {
+        return;
+    }
     if (mshv_msi_via_irqfd_enabled()) {
         mshv_irqchip_commit_routes(mshv_state);
     }
@@ -59,6 +69,10 @@ void accel_irqchip_commit_routes(void)
 
 void accel_irqchip_release_virq(int virq)
 {
+    if (gzvm_msi_via_irqfd_enabled()) {
+        gzvm_irqchip_release_virq(virq);
+        return;
+    }
     if (mshv_msi_via_irqfd_enabled()) {
         mshv_irqchip_release_virq(mshv_state, virq);
     }
@@ -70,6 +84,9 @@ void accel_irqchip_release_virq(int virq)
 int accel_irqchip_add_irqfd_notifier_gsi(EventNotifier *n, EventNotifier *rn,
                                          int virq)
 {
+    if (gzvm_msi_via_irqfd_enabled()) {
+        return gzvm_irqchip_add_irqfd_notifier_gsi(n, rn, virq);
+    }
     if (mshv_msi_via_irqfd_enabled()) {
         return mshv_irqchip_add_irqfd_notifier_gsi(n, rn, virq);
     }
@@ -81,6 +98,9 @@ int accel_irqchip_add_irqfd_notifier_gsi(EventNotifier *n, EventNotifier *rn,
 
 int accel_irqchip_remove_irqfd_notifier_gsi(EventNotifier *n, int virq)
 {
+    if (gzvm_msi_via_irqfd_enabled()) {
+        return gzvm_irqchip_remove_irqfd_notifier_gsi(n, virq);
+    }
     if (mshv_msi_via_irqfd_enabled()) {
         return mshv_irqchip_remove_irqfd_notifier_gsi(n, virq);
     }
@@ -92,6 +112,12 @@ int accel_irqchip_remove_irqfd_notifier_gsi(EventNotifier *n, int virq)
 
 inline AccelRouteChange accel_irqchip_begin_route_changes(void)
 {
+    if (gzvm_msi_via_irqfd_enabled()) {
+        return (AccelRouteChange) {
+            .accel = current_accel(),
+            .changes = 0,
+        };
+    }
     if (mshv_msi_via_irqfd_enabled()) {
         return (AccelRouteChange) {
             .accel = ACCEL(mshv_state),

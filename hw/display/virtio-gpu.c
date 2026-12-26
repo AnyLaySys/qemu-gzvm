@@ -202,6 +202,10 @@ void virtio_gpu_ctrl_response(VirtIOGPU *g,
         resp->flags |= VIRTIO_GPU_FLAG_FENCE;
         resp->fence_id = cmd->cmd_hdr.fence_id;
         resp->ctx_id = cmd->cmd_hdr.ctx_id;
+        if (cmd->cmd_hdr.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX) {
+            resp->flags |= VIRTIO_GPU_FLAG_INFO_RING_IDX;
+            resp->ring_idx = cmd->cmd_hdr.ring_idx;
+        }
     }
     virtio_gpu_ctrl_hdr_bswap(resp);
     s = iov_from_buf(cmd->elem.in_sg, cmd->elem.in_num, 0, resp, resp_len);

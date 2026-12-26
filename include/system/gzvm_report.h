@@ -14,7 +14,7 @@
 #define gz_normal "\033[0m"
 
 void gz_report_at(const char *file, const char *func, int line,
-                  const char *fmt, ...);
+                  const char *fmt, ...) G_GNUC_PRINTF(4, 5);
 #define gz_report(...) gz_report_at(__FILE__, __func__, __LINE__, __VA_ARGS__)
 #define gz_report_once(...) ({ \
     static bool print_once_; \

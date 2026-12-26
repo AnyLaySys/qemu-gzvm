@@ -30,7 +30,8 @@ typedef struct gzvm_slot {
     uint32_t flags;
 } gzvm_slot;
 
-#define GZVM_MAX_MEM_SLOTS    512
+/* Hardware /dev/gzvm enforces 10 memslots (slots 0..9). */
+#define GZVM_MAX_MEM_SLOTS    10
 
 struct GZVMState {
     AccelState parent_obj;

@@ -4,7 +4,8 @@
 set -euo pipefail
 scriptDir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 apiLevel="36"
-buildDir="$scriptDir/build"
+# Native (host) builds already live in ./build; keep Android output separate.
+buildDir="${GZVM_BUILD_DIR:-$scriptDir/build}"
 srcDir="$buildDir/src"
 outDir="$buildDir/out"
 prefix="$buildDir/sysroot"
@@ -19,6 +20,7 @@ libucontextSrc="$srcDir/libucontext"
 liburingSrc="$srcDir/liburing"
 virglSrc="$srcDir/virglrenderer"
 virglPatch="$scriptDir/patch/virglrenderer_android.patch"
+vkbaseSrc="${VKBASE_SRC:-$scriptDir/../virtio-kbase}"
 targetTriple="aarch64-linux-android"
 cmakeAbi="arm64-v8a"
 mesonCpu="aarch64"
@@ -27,7 +29,7 @@ libffiVer="3.4.4"
 pcre2Ver="10.44"
 pixmanVer="0.46.4"
 hostOs="$(uname -s | tr '[:upper:]' '[:lower:]')"
-nCpu="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+nCpu="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}"
 ndkPath="${ANDROID_NDK_ROOT:-$HOME/android-ndk-r30-beta2}"
 if [[ -z "${ANDROID_NDK_ROOT:-}" && -d "${ANDROID_HOME:-}/ndk/30.0.15729638" ]]; then
   ndkPath="$ANDROID_HOME/ndk/30.0.15729638"
@@ -66,6 +68,10 @@ if [ ! -x "$toolchain/bin/${targetTriple}${apiLevel}-clang" ]; then
 fi
 if [ ! -f "$virglPatch" ]; then
   echo "缺少补丁: $virglPatch" >&2
+  exit 1
+fi
+if [ ! -d "$vkbaseSrc" ]; then
+  echo "缺少 virtio-kbase 源码目录: $vkbaseSrc" >&2
   exit 1
 fi
 export AR="$toolchain/bin/llvm-ar"
@@ -547,6 +553,27 @@ EOF
   meson compile -C "$outDir/virglrenderer" -j"$nCpu"
   meson install -C "$outDir/virglrenderer"
 }
+buildVirtioKbase() {
+  # Always rebuild incrementally: virtio-kbase is developed in-tree, and a
+  # stale cached .a silently ships an old protocol to ALS.
+  if [ -f "$outDir/virtio-kbase/build.ninja" ]; then
+    meson compile -C "$outDir/virtio-kbase" -j"$nCpu"
+    meson install -C "$outDir/virtio-kbase"
+    return 0
+  fi
+  writeMesonCross "$outDir/vkbase.cross"
+  rm -rf "$outDir/virtio-kbase"
+  local mesonArgs=(
+    --cross-file "$outDir/vkbase.cross"
+    --prefix "$prefix"
+    --libdir lib
+    -Doptimization=3
+    -Ddebug=false
+  )
+  meson setup "$outDir/virtio-kbase" "$vkbaseSrc" "${mesonArgs[@]}"
+  meson compile -C "$outDir/virtio-kbase" -j"$nCpu"
+  meson install -C "$outDir/virtio-kbase"
+}
 buildQemu() {
   if [[ "${GZVM_RAMFB_DIAGNOSTIC:-0}" == 1 ]]; then
     qemuCFlags+=" -DGZVM_RAMFB_DIAGNOSTIC"
@@ -597,6 +624,7 @@ buildQemu() {
     -Dcoroutine_pool=true
     -Dcoroutine_backend=sigaltstack
     -Dvirglrenderer=enabled
+    -Dvirtio_kbase=enabled
     -Ddbus_display=disabled
     -Dgzvm=enabled
     -Dlinux_io_uring=enabled
@@ -678,6 +706,7 @@ buildLiburing
 preparePkgConfig
 buildEpoxy
 buildVirglrenderer
+buildVirtioKbase
 buildQemu
 packageQemu
 bundle="$buildDir/android-gzvm.tar.gz"

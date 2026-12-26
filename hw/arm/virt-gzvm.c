@@ -13,11 +13,27 @@
 #include "hw/core/loader.h"
 #include "hw/nvram/fw_cfg.h"
 #include "qemu/error-report.h"
+#include "qemu/option.h"
+#include "qemu/config-file.h"
 #include "system/gzvm.h"
 #include "system/gzvm_report.h"
 
+static int virt_gzvm_check_kbase_gpu(void *opaque, QemuOpts *opts, Error **errp)
+{
+    bool *has_kbase = opaque;
+    const char *driver = qemu_opt_get(opts, "driver");
+
+    if (driver && strncmp(driver, "virtio-gpu-kbase", 16) == 0) {
+        *has_kbase = true;
+    }
+    return 0;
+}
+
 void virt_gzvm_init(VirtMachineState *vms)
 {
+    bool has_kbase = false;
+    QemuOptsList *dev_opts;
+
     if (!gzvm_enabled()) {
         return;
     }
@@ -31,10 +47,50 @@ void virt_gzvm_init(VirtMachineState *vms)
     vms->memmap[VIRT_GWDT_REFRESH].base = 0x090D0000ULL;
     vms->memmap[VIRT_GWDT_CONTROL].base = 0x090D1000ULL;
 
-    vms->memmap[VIRT_PCIE_MMIO].base = 0x0B000000ULL;
-    vms->memmap[VIRT_PCIE_MMIO].size = 16 * MiB;
+    dev_opts = qemu_find_opts_err("device", NULL);
+    if (dev_opts) {
+        qemu_opts_foreach(dev_opts, virt_gzvm_check_kbase_gpu,
+                          &has_kbase, NULL);
+    }
 
-    vms->highmem_mmio = false;
+    if (has_kbase) {
+        const char *mmio64_env = getenv("GZVM_MMIO64_BASE");
+        vms->memmap[VIRT_PCIE_MMIO].base = 0x10000000ULL;
+        vms->memmap[VIRT_PCIE_MMIO].size = 0x2E000000ULL;
+        if (!mmio64_env || strcmp(mmio64_env, "0") != 0) {
+            MachineState *ms = MACHINE(vms);
+            hwaddr ram_top = vms->memmap[VIRT_MEM].base + ms->ram_size;
+            hwaddr high_base = mmio64_env
+                ? strtoull(mmio64_env, NULL, 0)
+                : MAX(0x400000000ULL, ROUND_UP(ram_top, 4 * GiB));
+            hwaddr high_size = 4 * GiB;
+            vms->memmap[VIRT_HIGH_PCIE_MMIO].base = high_base;
+            vms->memmap[VIRT_HIGH_PCIE_MMIO].size = high_size;
+            vms->highmem_mmio = true;
+            if (vms->highest_gpa < high_base + high_size - 1) {
+                vms->highest_gpa = high_base + high_size - 1;
+            }
+            gz_report("gzvm: PCIe MMIO32 0x%" PRIx64 "+0x%" PRIx64
+                      " MMIO64 0x%" PRIx64 "+0x%" PRIx64 " (kbase=1)",
+                      vms->memmap[VIRT_PCIE_MMIO].base,
+                      vms->memmap[VIRT_PCIE_MMIO].size,
+                      high_base, high_size);
+        } else {
+            vms->highmem_mmio = false;
+            gz_report("gzvm: PCIe MMIO32 0x%" PRIx64 "+0x%" PRIx64 " (kbase=1)",
+                      vms->memmap[VIRT_PCIE_MMIO].base,
+                      vms->memmap[VIRT_PCIE_MMIO].size);
+        }
+    } else {
+        /* Keep exact upstream GZVM PCIe MMIO window for VirGL / ramfb. */
+        vms->memmap[VIRT_PCIE_MMIO].base = 0x0B000000ULL;
+        vms->memmap[VIRT_PCIE_MMIO].size = 16 * MiB;
+        vms->highmem_mmio = false;
+        gz_report("gzvm: PCIe MMIO window 0x%" PRIx64 " size 0x%" PRIx64
+                  " (kbase=0)",
+                  vms->memmap[VIRT_PCIE_MMIO].base,
+                  vms->memmap[VIRT_PCIE_MMIO].size);
+    }
 
     vms->highmem_redists = false;
 }
