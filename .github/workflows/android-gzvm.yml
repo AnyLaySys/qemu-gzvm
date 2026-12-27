@@ -14,10 +14,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: Alhkxsj/virtio-kbase
           path: _virtio-kbase
@@ -40,6 +40,7 @@ jobs:
           grep -F '30.0.15729638' "$ndk/source.properties"
           echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          yes 2>/dev/null | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;4.1.2"
           echo "$ANDROID_HOME/cmake/4.1.2/bin" >> "$GITHUB_PATH"
           cc -Wall -Werror tests/gzvm-placement.c -o "$RUNNER_TEMP/check-placement"
@@ -53,7 +54,7 @@ jobs:
           mkdir -p "$alsDir/app/src/main"
           GZVM_RAMFB_DIAGNOSTIC=${{ matrix.variant == 'diagnostic' && '1' || '0' }} bash build.sh
           tar -czf android-gzvm.tar.gz -C build/out qemu-gzvm -C "$alsDir/app/src/main" jniLibs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-gzvm${{ matrix.variant == 'diagnostic' && '-diagnostic' || '' }}
           path: android-gzvm.tar.gz
