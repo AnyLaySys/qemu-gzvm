@@ -1,8 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <!-- Copyright (c) 2026 AnyLaySys -->
 
-[English](README.md) | [简体中文](README.zh-CN.md)
-
 # qemu-gzvm
 
 qemu-gzvm is a trimmed QEMU tree with a MediaTek GenieZone (GZ)
@@ -23,16 +21,43 @@ Requirements:
   `pkg-config`, `python3`, `tar`, and a host C compiler
 
 Run `./build.sh` in this repository. Set `ANDROID_NDK_ROOT` if the NDK
-is outside the default SDK. No ALS checkout is required. The build checks
-the binaries and packages the runtime, disk tools and ARM64 JNI libraries
-as `build/android-gzvm.tar.gz`. CI uses the same command and archive.
+is outside the default SDK. No ALS checkout is required. The script
+checks the binaries and packages the runtime, disk tools and ARM64 JNI
+libraries as `build/android-gzvm.tar.gz`.
 
 To update [ALS](https://github.com/AnyLaySys/als), run
-`./scripts/release.sh /path/to/android-gzvm.tar.gz` in ALS. Both repositories
-can live anywhere. Subsequent application-only builds use `./scripts/release.sh`.
+`./scripts/release.sh /path/to/android-gzvm.tar.gz` in ALS.
 
 The script downloads and builds glib, pixman, libffi, pcre2, liburing,
-libepoxy, libucontext and virglrenderer under `build/`.
+libepoxy, libucontext and virglrenderer under `build/`. It also links
+`libvkbase.a` from [virtio-kbase](https://github.com/Alhkxsj/virtio-kbase)
+(looked up at `../virtio-kbase` or `VKBASE_SRC`, and cloned automatically
+if absent) to provide the `virtio-gpu-kbase-pci` device.
+
+### Building `gzvm.ko`
+
+Kernel module patches for MediaTek MT6991 (6.6.89) live under
+`scripts/gzvm-module/` (`idle-irq.patch`, `lifecycle.patch`, `perf.patch`)
+together with `mt6991-6.6.89.config.gz`.
+
+```sh
+# Build QEMU and gzvm.ko together (output: build/out/gzvm.ko)
+BUILD_GZVM_KO=1 ./build.sh
+
+# Or build gzvm.ko directly against the kernel tree
+cd scripts/gzvm-module
+bash prepare.sh /path/to/android_kernel_oneplus_mt6991 /tmp/kobj mt6991-6.6.89.config.gz
+bash build.sh   /path/to/android_kernel_oneplus_mt6991 /tmp/kobj /tmp/kout perf reference
+```
+
+## Display Devices
+
+- `virtio-gpu-kbase-pci`: Mali kbase Native Context GPU device. Exposes
+  a 64-bit BAR4 hostmem window (`hostmem=256M|512M|1024M`) and optional
+  Heap 0 cap (`vram=<size>M`). Requires matching guest Mesa drivers from
+  [mesa-virtio](https://github.com/Alhkxsj/mesa-virtio).
+- `virtio-gpu-gl-pci`: VirGL fallback using `virglrenderer`.
+- `ramfb`: Basic framebuffer.
 
 ## Run
 
@@ -41,19 +66,18 @@ The ALS app loads `libqemu-gzvm.so` and passes a QEMU command line to
 
 ```sh
 qemu-system-aarch64 -M virt -accel gzvm -cpu host \
-    -m 4096 -smp 8 -bios /path/to/QEMU_EFI.fd
+    -m 4096 -smp 8 -bios /path/to/edk2-aarch64-gzvm.fd
 ```
 
 The native side calls `qemu_init()` with those arguments unchanged.
-`/dev/gzvm` must be available; `VMNative.grantRoot()` is how the app
-obtains the required privileges. See [docs/runtime.md](docs/runtime.md)
-for the JNI methods and return values.
+`/dev/gzvm` must be available; `VMNative.grantRoot()` obtains the
+required privileges.
 
 ## Limits
 
 - GZ forwards stage-2 MMIO faults only below `0x10000000`. The machine
   keeps PCI ECAM at `0x0f000000` and 32-bit PCI MMIO at `0x0b000000`,
-  with the high ECAM, high MMIO and high redistributor windows disabled.
+  with high ECAM, high MMIO and high redistributor windows disabled.
 - GZ has no ITS, so there are no LPIs. MSI uses a GICv2m frame with a
   shared pool of up to 64 SPIs (26 with legacy SMMUv3).
 - `VIRTIO_RING_F_EVENT_IDX` is not offered by default. The guest can
@@ -61,13 +85,8 @@ for the JNI methods and return values.
   or more vCPUs. Set `GZVM_EVENT_IDX=on` only when debugging this.
 - UEFI boot needs `-bios`. Direct kernel boot also works.
 
-## Docs
-
-- [GZVM limitations and device observations (简体中文)](docs/gzvm-limitations.md)
-- [Build](docs/building.md)
-- [Runtime](docs/runtime.md)
-- [Architecture](docs/architecture.md)
-- [Licensing](docs/licensing.md)
+See [docs/gzvm-limitations.md](docs/gzvm-limitations.md) for hardware
+and hypervisor notes.
 
 ## License
 
