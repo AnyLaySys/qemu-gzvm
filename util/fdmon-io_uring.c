@@ -510,7 +510,15 @@ bool fdmon_io_uring_setup(AioContext *ctx, Error **errp)
 
     ctx->io_uring_fd_tag = NULL;
 
+#ifdef IORING_SETUP_COOP_TASKRUN
+    ret = io_uring_queue_init(FDMON_IO_URING_ENTRIES, &ctx->fdmon_io_uring,
+                              IORING_SETUP_COOP_TASKRUN);
+    if (ret == -EINVAL) {
+        ret = io_uring_queue_init(FDMON_IO_URING_ENTRIES, &ctx->fdmon_io_uring, 0);
+    }
+#else
     ret = io_uring_queue_init(FDMON_IO_URING_ENTRIES, &ctx->fdmon_io_uring, 0);
+#endif
     if (ret != 0) {
         error_setg_errno(errp, -ret, "Failed to initialize io_uring");
         return false;

@@ -34,10 +34,7 @@ bool gzvm_event_idx_allowed(void)
         const char *env = getenv("GZVM_EVENT_IDX");
 
         allowed = env && (!strcmp(env, "on") || !strcmp(env, "1"));
-        if (allowed) {
-            gz_report("gzvm: offering VIRTIO_RING_F_EVENT_IDX; expect hangs "
-                        "at -smp 4 and above");
-        }
+        gz_report("gzvm: VIRTIO_RING_F_EVENT_IDX=%s", allowed ? "on" : "off");
     }
 
     return allowed != 0;
@@ -140,6 +137,90 @@ static void gzvm_accel_instance_init(Object *obj)
     s->sorted_ids = NULL;
 }
 
+/* Early-boot 1:1 vCPU affinity stabilizer: prevents cross-cluster vCPU
+ * migration during EDK2 + Linux PCI enumeration (eliminating intermittent
+ * GZVM PCI BAR/status corruption), then restores original affinity after 15s
+ * so Android thermal/power scheduling manages steady-state workloads freely. */
+typedef struct {
+    int count;
+    pid_t tids[64];
+    cpu_set_t saved[64];
+    QEMUTimer *restore_timer;
+} GZVMBootPinState;
+
+static GZVMBootPinState gzvm_boot_pin;
+
+static void gzvm_boot_pin_restore(void *opaque)
+{
+    GZVMBootPinState *bp = opaque;
+    int restored = 0;
+
+    for (int i = 0; i < bp->count; i++) {
+        if (bp->tids[i] > 0 &&
+            sched_setaffinity(bp->tids[i], sizeof(bp->saved[i]),
+                              &bp->saved[i]) == 0) {
+            restored++;
+        }
+    }
+    gz_report("gzvm: boot vCPU affinity restored (%d/%d)", restored, bp->count);
+    bp->count = 0;
+    if (bp->restore_timer) {
+        timer_free(bp->restore_timer);
+        bp->restore_timer = NULL;
+    }
+}
+
+static void gzvm_boot_pin_apply(void *opaque)
+{
+    GZVMBootPinState *bp = opaque;
+    MachineState *ms = MACHINE(qdev_get_machine());
+    CPUState *cpu;
+    long nproc = sysconf(_SC_NPROCESSORS_ONLN);
+    int expected = ms ? (int)ms->smp.cpus : 0;
+    int count = 0;
+
+    if (nproc <= 0 || expected <= 0 || expected > 64) {
+        return;
+    }
+    CPU_FOREACH(cpu) {
+        if (!cpu->created || cpu->thread_id <= 0 ||
+            cpu->cpu_index < 0 || cpu->cpu_index >= 64) {
+            timer_mod(bp->restore_timer,
+                      qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 20);
+            return;
+        }
+        bp->tids[count] = cpu->thread_id;
+        if (sched_getaffinity(cpu->thread_id, sizeof(bp->saved[count]),
+                              &bp->saved[count]) != 0) {
+            return;
+        }
+        count++;
+    }
+    if (count < expected) {
+        timer_mod(bp->restore_timer,
+                  qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 20);
+        return;
+    }
+
+    int pinned = 0;
+    for (int i = 0; i < count; i++) {
+        cpu_set_t mask;
+        CPU_ZERO(&mask);
+        CPU_SET(i % nproc, &mask);
+        if (sched_setaffinity(bp->tids[i], sizeof(mask), &mask) == 0) {
+            pinned++;
+        }
+    }
+    bp->count = count;
+    gz_report("gzvm: early-boot vCPU affinity pinned (%d/%d, 15s window)",
+              pinned, count);
+    timer_free(bp->restore_timer);
+    bp->restore_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
+                                     gzvm_boot_pin_restore, bp);
+    timer_mod(bp->restore_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 15000);
+}
+
 static void gzvm_setup_post(AccelState *accel)
 {
     MachineState *ms = MACHINE(qdev_get_machine());
@@ -156,6 +237,12 @@ static void gzvm_setup_post(AccelState *accel)
         s->placement_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
                                           gzvm_update_placement, s);
         gzvm_update_placement(s);
+    } else if (g_strcmp0(getenv("GZVM_BOOT_PIN"), "0") != 0) {
+        gzvm_boot_pin.count = 0;
+        gzvm_boot_pin.restore_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
+                                                   gzvm_boot_pin_apply,
+                                                   &gzvm_boot_pin);
+        gzvm_boot_pin_apply(&gzvm_boot_pin);
     }
 }
 

@@ -137,7 +137,7 @@ static EGLSurface agl_create_pbuffer_surface(void)
 static void agl_signal_locked(GLsync fence)
 {
     if (fence) {
-        if (agl.fence) {
+        if (agl.fence && eglGetCurrentContext() != EGL_NO_CONTEXT) {
             glDeleteSync(agl.fence);
         }
         agl.fence = fence;
@@ -644,17 +644,32 @@ static void *agl_render_thread(void *opaque)
          * triggering translucent SurfaceFlinger blending ("milky haze"). */
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
         if (frame.scanout) {
-            GLint swizzle_r = GL_RED;
-            glBindTexture(GL_TEXTURE_2D, source_texture);
-            glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, &swizzle_r);
-            bool use_blit = (swizzle_r == GL_RED);
-            if (use_blit) {
-                glBindFramebuffer(GL_READ_FRAMEBUFFER, source_fbo);
-                glFramebufferTexture2D(GL_READ_FRAMEBUFFER,
-                                       GL_COLOR_ATTACHMENT0,
-                                       GL_TEXTURE_2D, source_texture, 0);
-                use_blit = (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) ==
-                            GL_FRAMEBUFFER_COMPLETE);
+            static GLuint cached_tex = 0;
+            static bool cached_use_blit = false;
+            bool use_blit;
+            if (source_texture == cached_tex && cached_tex != 0) {
+                use_blit = cached_use_blit;
+                if (use_blit) {
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, source_fbo);
+                    glFramebufferTexture2D(GL_READ_FRAMEBUFFER,
+                                           GL_COLOR_ATTACHMENT0,
+                                           GL_TEXTURE_2D, source_texture, 0);
+                }
+            } else {
+                GLint swizzle_r = GL_RED;
+                glBindTexture(GL_TEXTURE_2D, source_texture);
+                glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, &swizzle_r);
+                use_blit = (swizzle_r == GL_RED);
+                if (use_blit) {
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, source_fbo);
+                    glFramebufferTexture2D(GL_READ_FRAMEBUFFER,
+                                           GL_COLOR_ATTACHMENT0,
+                                           GL_TEXTURE_2D, source_texture, 0);
+                    use_blit = (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) ==
+                                GL_FRAMEBUFFER_COMPLETE);
+                }
+                cached_tex = source_texture;
+                cached_use_blit = use_blit;
             }
             if (use_blit) {
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -926,6 +941,7 @@ static void agl_gl_scanout_dmabuf(DisplayChangeListener *dcl,
          * attempt eglCreateImageKHR directly and check the returned image. */
         if (nfds < 1 || fds[0] < 0 || noffsets < 1 || nstrides < 1) {
             gz_report("AGL: invalid dma-buf scanout metadata (nfds=%d)", nfds);
+            agl_set_pending_fence(-1);
             return;
         }
 
@@ -988,6 +1004,7 @@ static void agl_gl_scanout_dmabuf(DisplayChangeListener *dcl,
                       qemu_dmabuf_get_backing_width(dmabuf),
                       qemu_dmabuf_get_backing_height(dmabuf),
                       fourcc, strides[0], modifier);
+            agl_set_pending_fence(-1);
             return;
         }
 

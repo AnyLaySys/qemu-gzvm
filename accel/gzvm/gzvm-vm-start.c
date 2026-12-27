@@ -22,7 +22,7 @@ int gzvm_start_vm(void)
     }
     s = GZVM_STATE(accel);
 
-    if (s->msi_vectors && g_strcmp0(getenv("GZVM_MSI_IRQFD"), "off") != 0) {
+    if (s->msi_vectors && gzvm_msi_via_irqfd_enabled()) {
         EventNotifier *notifiers = g_new0(EventNotifier, s->msi_vectors);
         int registered = 0;
         uint32_t i;

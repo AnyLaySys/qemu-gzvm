@@ -451,7 +451,7 @@ int gzvm_create_vm(void)
         return -1;
     }
 
-    s->nr_slots_allocated = 32;
+    s->nr_slots_allocated = GZVM_MAX_MEM_SLOTS;
     s->slots = g_new0(gzvm_slot, s->nr_slots_allocated);
     s->sorted_ids = g_new0(gint, s->nr_slots_allocated);
     qemu_mutex_init(&s->slots_lock);

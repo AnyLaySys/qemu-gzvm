@@ -19,6 +19,7 @@
  */
 #include "qemu/osdep.h"
 #include <sys/mman.h>
+#include "qemu/atomic.h"
 #include "qemu/error-report.h"
 #include "system/gzvm.h"
 #include "system/gzvm_int.h"
@@ -32,22 +33,35 @@ typedef struct {
     uintptr_t end;
 } GZVMSignalHvaRange;
 
-static GZVMSignalHvaRange gzvm_signal_hva_ranges[GZVM_SIGNAL_MAX_REGIONS];
-static int gzvm_signal_nr_hva_ranges;
+typedef struct {
+    int nr;
+    GZVMSignalHvaRange ranges[GZVM_SIGNAL_MAX_REGIONS];
+} GZVMSignalTable;
+
+/* Double-buffered region table published atomically so concurrent SIGBUS
+ * handlers never observe a partially-cleared table (nr == 0 race). */
+static GZVMSignalTable gzvm_signal_tables[2];
+static int gzvm_signal_active_table;
+static __thread uintptr_t gzvm_last_eexist_page;
 
 void gzvm_signal_update_regions(GZVMState *s)
 {
-    gzvm_signal_nr_hva_ranges = 0;
+    int cur = qatomic_load_acquire(&gzvm_signal_active_table);
+    int next = cur ^ 1;
+    GZVMSignalTable *tbl = &gzvm_signal_tables[next];
+    int nr = 0;
+
     for (int i = 0; i < (int)s->nr_active_slots &&
-                gzvm_signal_nr_hva_ranges < GZVM_SIGNAL_MAX_REGIONS; i++) {
+                nr < GZVM_SIGNAL_MAX_REGIONS; i++) {
         gzvm_slot *slot = &s->slots[s->sorted_ids[i]];
         if (slot->mem) {
-            int idx = gzvm_signal_nr_hva_ranges++;
-            gzvm_signal_hva_ranges[idx].start = (uintptr_t)slot->mem;
-            gzvm_signal_hva_ranges[idx].end = (uintptr_t)slot->mem +
-                                              slot->size;
+            tbl->ranges[nr].start = (uintptr_t)slot->mem;
+            tbl->ranges[nr].end = (uintptr_t)slot->mem + slot->size;
+            nr++;
         }
     }
+    tbl->nr = nr;
+    qatomic_store_release(&gzvm_signal_active_table, next);
 }
 
 static void gzvm_signal_diagnostic(int sig, siginfo_t *si, void *ctx)
@@ -87,9 +101,11 @@ static void gzvm_sigsegv_handler(int sig, siginfo_t *si, void *ctx)
         void *ret;
         bool in_gzvm = false;
 
-        for (int i = 0; i < gzvm_signal_nr_hva_ranges; i++) {
-            if ((uintptr_t)si->si_addr >= gzvm_signal_hva_ranges[i].start &&
-                (uintptr_t)si->si_addr < gzvm_signal_hva_ranges[i].end) {
+        int active = qatomic_load_acquire(&gzvm_signal_active_table);
+        const GZVMSignalTable *tbl = &gzvm_signal_tables[active];
+        for (int i = 0; i < tbl->nr; i++) {
+            if ((uintptr_t)si->si_addr >= tbl->ranges[i].start &&
+                (uintptr_t)si->si_addr < tbl->ranges[i].end) {
                 in_gzvm = true;
                 break;
             }
@@ -105,12 +121,18 @@ static void gzvm_sigsegv_handler(int sig, siginfo_t *si, void *ctx)
             ret = mmap((void *)page_addr, gzvm_signal_page_size,
                        PROT_READ | PROT_WRITE, map_flags, -1, 0);
             if (ret != MAP_FAILED) {
+                gzvm_last_eexist_page = 0;
                 return;
             }
 #ifdef MAP_FIXED_NOREPLACE
 
             if (errno == EEXIST) {
-                return;
+                /* Break out if the same backed VMA (e.g. memfd) faults twice
+                 * in a row instead of looping forever in SIGBUS. */
+                if (gzvm_last_eexist_page != page_addr) {
+                    gzvm_last_eexist_page = page_addr;
+                    return;
+                }
             }
 #endif
         }

@@ -75,6 +75,8 @@ struct vkbase_res_entry {
     int host_dmabuf_fd;
     bool is_dma_heap;
     uint32_t owner_ctx_id;
+    bool has_scanout_modifier;
+    uint64_t scanout_modifier;
 };
 
 struct vkbase_async_fence {
@@ -343,6 +345,13 @@ static void vkbase_cmd_create_blob(VirtIOGPU *g,
         if (virtio_gpu_create_mapping_iov(g, cblob.nr_entries, sizeof(cblob),
                                           cmd, &entry->addrs, &entry->iov,
                                           &entry->iov_cnt) < 0) {
+            if (entry->is_dma_heap && entry->owner_ctx_id) {
+                struct vkbase_context *ctx =
+                    g_hash_table_lookup(k->ctxs, GUINT_TO_POINTER(entry->owner_ctx_id));
+                if (ctx) {
+                    vkbase_ctx_unbind_dmabuf_res(ctx, entry->res_id);
+                }
+            }
             if (entry->host_dmabuf_fd >= 0) {
                 close(entry->host_dmabuf_fd);
             }
@@ -758,10 +767,13 @@ static void vkbase_cmd_set_scanout_blob(VirtIOGPU *g,
         uint32_t offset = ss.offsets[0];
         uint32_t stride = ss.strides[0] ? ss.strides[0] : (ss.width * 4);
         uint32_t fourcc = vkbase_virtio_fmt_to_drm_fourcc(ss.format);
-        uint64_t modifier = DRM_FORMAT_MOD_LINEAR;
+        uint64_t modifier = entry->has_scanout_modifier
+            ? entry->scanout_modifier
+            : DRM_FORMAT_MOD_LINEAR;
 
         /* Honor explicit compressed modifiers (e.g. AFBC) bound by Guest via
-         * VKBASE_CCMD_SCANOUT_BIND for this dma_heap resource. */
+         * VKBASE_CCMD_SCANOUT_BIND for this dma_heap resource, and cache on
+         * entry so it survives owner_ctx_id exit. */
         struct vkbase_context *owner_ctx = entry->owner_ctx_id
             ? g_hash_table_lookup(k->ctxs, GUINT_TO_POINTER(entry->owner_ctx_id))
             : (entry->ctx_id ? g_hash_table_lookup(k->ctxs, GUINT_TO_POINTER(entry->ctx_id)) : NULL);
@@ -770,6 +782,8 @@ static void vkbase_cmd_set_scanout_blob(VirtIOGPU *g,
             vkbase_ctx_get_scanout(owner_ctx, ss.resource_id, &sc_meta) == 0 &&
             sc_meta.modifier != DRM_FORMAT_MOD_INVALID) {
             modifier = sc_meta.modifier;
+            entry->has_scanout_modifier = true;
+            entry->scanout_modifier = modifier;
         }
 
         uint32_t key[8] = { ss.r.x, ss.r.y, ss.r.width, ss.r.height,
@@ -1234,6 +1248,39 @@ static void vkbase_gl_flushed(VirtIOGPUBase *b)
     virtio_gpu_process_cmdq(g);
 }
 
+static void (*vkbase_parent_reset)(VirtIODevice *vdev);
+
+static void virtio_gpu_kbase_reset(VirtIODevice *vdev)
+{
+    VirtIOGPUKbase *k = VIRTIO_GPU_KBASE(vdev);
+    VirtIOGPUBase *b = VIRTIO_GPU_BASE(vdev);
+
+    /* Cancel all pending async KCPU fences BEFORE parent virtio_gpu_reset()
+     * frees g->fenceq entries (prevents UAF/double-free on VM reboot/reset). */
+    vkbase_cancel_fences_for_ctx(k, 0, true, false);
+
+    if (k->res_map) {
+        GHashTableIter it;
+        gpointer val;
+        g_hash_table_iter_init(&it, k->res_map);
+        while (g_hash_table_iter_next(&it, NULL, &val)) {
+            vkbase_res_cleanup(k, val);
+        }
+        g_hash_table_remove_all(k->res_map);
+    }
+    if (k->ctxs) {
+        g_hash_table_remove_all(k->ctxs);
+    }
+    for (int i = 0; i < b->conf.max_outputs; i++) {
+        k->scanout_dmabuf[i] = NULL;
+    }
+    k->fence_failed = false;
+
+    if (vkbase_parent_reset) {
+        vkbase_parent_reset(vdev);
+    }
+}
+
 static void virtio_gpu_kbase_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -1245,6 +1292,8 @@ static void virtio_gpu_kbase_class_init(ObjectClass *klass, const void *data)
     vgc->process_cmd = vkbase_process_cmd;
     vdc->realize = virtio_gpu_kbase_realize;
     vdc->unrealize = virtio_gpu_kbase_unrealize;
+    vkbase_parent_reset = vdc->reset;
+    vdc->reset = virtio_gpu_kbase_reset;
     device_class_set_props(dc, virtio_gpu_kbase_properties);
 }
 
