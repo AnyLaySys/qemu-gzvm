@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 set -euo pipefail
-# build.sh SOURCE KBUILD_OUTPUT NEW_MODULE_DIR [stock|irq] [object|reference|module]
+# build.sh SOURCE KBUILD_OUTPUT NEW_MODULE_DIR [stock|irq|perf] [object|reference|module]
 src=$(realpath "${1:?kernel source}")
 obj=$(realpath "${2:?prepared kernel output}")
 out=$(realpath -m "${3:?new output directory}")
 here=$(dirname "$(realpath "$0")")
-mode=${4:-irq}
+mode=${4:-perf}
 target=${5:-object}
 grep -qx CONFIG_MTK_GZVM=m "$obj/.config"
 test -s "$obj/include/generated/utsrelease.h"
@@ -17,6 +17,9 @@ sed -n '/^gzvm-y/,$p' "$src/drivers/virt/geniezone/Makefile" |
     sed 's|$(GZVM_DIR)/||g' > "$out/Kbuild"
 sed -n '/^gzvm-y/,$p' "$src/arch/arm64/geniezone/Makefile" >> "$out/Kbuild"
 case $mode in
+    perf) patch --batch -F0 -d "$out" -p1 < "$here/idle-irq.patch"
+          patch --batch -F0 -d "$out" -p1 < "$here/lifecycle.patch"
+          patch --batch -F0 -d "$out" -p1 < "$here/perf.patch" ;;
     irq) patch --batch -F0 -d "$out" -p1 < "$here/idle-irq.patch"
          patch --batch -F0 -d "$out" -p1 < "$here/lifecycle.patch" ;;
     stock) ;;

@@ -12,10 +12,15 @@
 bash prepare.sh "$SRC" "$WORK/prepared" "$WORK/config.gz"
 bash build.sh "$SRC" "$WORK/prepared" "$WORK/original" stock object
 bash build.sh "$SRC" "$WORK/prepared" "$WORK/changed" irq object
-bash build.sh "$SRC" "$WORK/prepared" "$WORK/offline" irq reference
+bash build.sh "$SRC" "$WORK/prepared" "$WORK/perf" perf reference
 ```
 
 stock 使用原始代码。irq 在副本上依次应用 idle-irq.patch 和 lifecycle.patch。
+perf 在 irq 基础上继续应用 perf.patch：
+- `gzvm_ioevent_write` 改用 SRCU 无锁遍历（`irq_srcu`），消除多核并发 VirtIO 门铃写对 VM 级 `ioevent_lock` 的争用。
+- `gzvm_handle_guest_idle` 增加 KVM 风格自适应 halt-polling（通过 `/sys/kernel/gzvm/halt_poll_ns` 动态调节，默认 200000 ns，设为 0 关闭），命中时绕过 `hrtimer` + `schedule()` + IPI 唤醒路径，空闲时自动退回 0 零功耗。
+- `handle_block_demand_page` 将 2 MiB 块缺页内的 `pin_user_pages` 与 `mem_lock` 插入批量化，把单次 512 轮锁争用降为 1 轮。
+- `gzvm_vcpu_run` 保留 `need_userspace == true` 的退出结果不被并发 `signal_pending` 覆盖为 `-ERESTARTSYS`。
 成功断言后才发出唤醒，SPI 和 IPI 保留全体唤醒，私有计时器只通知所属 vCPU。
 原子交换用于合并唤醒提示，事件计数仍由 eventfd 维护。缺少客户机 EOI 通知时拒绝 RESAMPLE，不能据此推断已实现 EOI。
 QEMU 当前的 MSI 和 VirtIO INTx 均不传 resamplefd。

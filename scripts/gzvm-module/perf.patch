@@ -1,0 +1,526 @@
+--- a/gzvm_common.h
++++ b/gzvm_common.h
+@@ -6,6 +6,8 @@
+ #ifndef __GZ_COMMON_H__
+ #define __GZ_COMMON_H__
+ 
++extern u32 gzvm_halt_poll_max_ns;
++
+ void gzvm_release_ioeventfds(struct gzvm *gzvm);
+ 
+ int gzvm_irqchip_inject_irq(struct gzvm *gzvm, unsigned int vcpu_idx,
+--- a/gzvm_ioeventfd.c
++++ b/gzvm_ioeventfd.c
+@@ -16,6 +16,7 @@
+ 
+ struct gzvm_ioevent {
+ 	struct list_head list;
++	struct gzvm_ioevent *free_next;
+ 	__u64 addr;
+ 	__u32 len;
+ 	struct eventfd_ctx  *evt_ctx;
+@@ -51,22 +52,34 @@
+ 	return false;
+ }
+ 
+-static void gzvm_ioevent_release(struct gzvm_ioevent *p)
++static void gzvm_ioevent_free(struct gzvm_ioevent *p)
+ {
+ 	eventfd_ctx_put(p->evt_ctx);
+-	list_del(&p->list);
+ 	kfree(p);
+ }
+ 
+ /* Also runs when the VMM exits without deassigning its notifiers. */
+ void gzvm_release_ioeventfds(struct gzvm *gzvm)
+ {
+-	struct gzvm_ioevent *p, *tmp;
++	struct gzvm_ioevent *p, *tmp, *free_list = NULL;
+ 
+ 	mutex_lock(&gzvm->ioevent_lock);
+-	list_for_each_entry_safe(p, tmp, &gzvm->ioevents, list)
+-		gzvm_ioevent_release(p);
++	list_for_each_entry_safe(p, tmp, &gzvm->ioevents, list) {
++		list_del_rcu(&p->list);
++		p->free_next = free_list;
++		free_list = p;
++	}
+ 	mutex_unlock(&gzvm->ioevent_lock);
++
++	if (!free_list)
++		return;
++
++	synchronize_srcu(&gzvm->irq_srcu);
++	while (free_list) {
++		p = free_list;
++		free_list = p->free_next;
++		gzvm_ioevent_free(p);
++	}
+ }
+ 
+ static bool gzvm_ioevent_in_range(struct gzvm_ioevent *p, __u64 addr, int len,
+@@ -117,7 +130,7 @@
+ static int gzvm_deassign_ioeventfd(struct gzvm *gzvm,
+ 				   struct gzvm_ioeventfd *args)
+ {
+-	struct gzvm_ioevent *p, *tmp;
++	struct gzvm_ioevent *p, *tmp, *removed = NULL;
+ 	struct eventfd_ctx *evt_ctx;
+ 	int ret = -ENOENT;
+ 	bool wildcard;
+@@ -139,13 +152,19 @@
+ 		if (!p->wildcard && p->datamatch != args->datamatch)
+ 			continue;
+ 
+-		gzvm_ioevent_release(p);
++		list_del_rcu(&p->list);
++		removed = p;
+ 		ret = 0;
+ 		break;
+ 	}
+ 
+ 	mutex_unlock(&gzvm->ioevent_lock);
+ 
++	if (removed) {
++		synchronize_srcu(&gzvm->irq_srcu);
++		gzvm_ioevent_free(removed);
++	}
++
+ 	/* got in the front of this function */
+ 	eventfd_ctx_put(evt_ctx);
+ 
+@@ -163,8 +182,10 @@
+ 		return PTR_ERR(evt_ctx);
+ 
+ 	evt = kmalloc(sizeof(*evt), GFP_KERNEL);
+-	if (!evt)
++	if (!evt) {
++		eventfd_ctx_put(evt_ctx);
+ 		return -ENOMEM;
++	}
+ 	*evt = (struct gzvm_ioevent) {
+ 		.addr = args->addr,
+ 		.len = args->len,
+@@ -184,7 +205,7 @@
+ 		goto err_free;
+ 	}
+ 
+-	list_add_tail(&evt->list, &gzvm->ioevents);
++	list_add_tail_rcu(&evt->list, &gzvm->ioevents);
+ 	mutex_unlock(&gzvm->ioevent_lock);
+ 
+ 	return 0;
+@@ -270,19 +291,23 @@
+ bool gzvm_ioevent_write(struct gzvm_vcpu *vcpu, __u64 addr, int len,
+ 			const void *val)
+ {
++	struct gzvm *gzvm = vcpu->gzvm;
+ 	struct gzvm_ioevent *e;
++	bool handled = false;
++	int idx;
+ 
+-	mutex_lock(&vcpu->gzvm->ioevent_lock);
+-	list_for_each_entry(e, &vcpu->gzvm->ioevents, list) {
++	idx = srcu_read_lock(&gzvm->irq_srcu);
++	list_for_each_entry_rcu(e, &gzvm->ioevents, list,
++				srcu_read_lock_held(&gzvm->irq_srcu)) {
+ 		if (gzvm_ioevent_in_range(e, addr, len, val)) {
+ 			eventfd_signal(e->evt_ctx, 1);
+-			mutex_unlock(&vcpu->gzvm->ioevent_lock);
+-			return true;
++			handled = true;
++			break;
+ 		}
+ 	}
++	srcu_read_unlock(&gzvm->irq_srcu, idx);
+ 
+-	mutex_unlock(&vcpu->gzvm->ioevent_lock);
+-	return false;
++	return handled;
+ }
+ 
+ int gzvm_init_ioeventfd(struct gzvm *gzvm)
+--- a/gzvm_exception.c
++++ b/gzvm_exception.c
+@@ -7,6 +7,15 @@
+ #include <linux/soc/mediatek/gzvm_drv.h>
+ #include <linux/sched.h>
+ #include <linux/rcuwait.h>
++#include <linux/ktime.h>
++#include "gzvm_common.h"
++
++#define GZVM_HALT_POLL_DEFAULT_NS	200000U
++#define GZVM_HALT_POLL_GROW_START_NS	10000U
++#define GZVM_HALT_POLL_VM_SLOTS		64U
++
++u32 gzvm_halt_poll_max_ns = GZVM_HALT_POLL_DEFAULT_NS;
++static u32 gzvm_vcpu_poll_ns[GZVM_HALT_POLL_VM_SLOTS][GZVM_MAX_VCPUS];
+ 
+ /**
+  * gzvm_handle_guest_exception() - Handle guest exception
+@@ -62,25 +71,32 @@
+ 	}
+ }
+ 
+-static void vcpu_block_wait(struct gzvm_vcpu *vcpu)
++static u32 vcpu_block_wait(struct gzvm_vcpu *vcpu)
+ {
+ 	struct rcuwait *wait = &vcpu->wait;
++	u32 woke = 0;
+ 
+ 	prepare_to_rcuwait(wait);
+ 
+ 	while (true) {
++		u32 virtio, vtimer;
++
+ 		set_current_state(TASK_INTERRUPTIBLE);
+ 		/* Consume both hints atomically per flag. A concurrent wake
+ 		 * must remain pending if it comes after the exchange.
+ 		 */
+-		if (xchg(&vcpu->idle_events.virtio_irq, 0U) |
+-		    xchg(&vcpu->idle_events.vtimer_irq, 0U))
++		virtio = xchg(&vcpu->idle_events.virtio_irq, 0U);
++		vtimer = xchg(&vcpu->idle_events.vtimer_irq, 0U);
++		if (virtio || vtimer) {
++			woke = (virtio ? 1U : 0U) | (vtimer ? 2U : 0U);
+ 			break;
++		}
+ 		if (signal_pending(current))
+ 			break;
+ 		schedule();
+ 	}
+ 	finish_rcuwait(wait);
++	return woke;
+ }
+ 
+ /**
+@@ -90,18 +106,70 @@
+  */
+ int gzvm_handle_guest_idle(struct gzvm_vcpu *vcpu)
+ {
+-	int ret = 0;
+-	u64 ns = 0;
++	u64 ns, elapsed = 0, block_ns;
++	u32 max_poll, cur_poll, woke;
++	u32 *poll_slot;
++	ktime_t start;
+ 
+ 	ns = gzvm_vcpu_arch_get_timer_delay_ns(vcpu);
++	if (!ns)
++		return 0;
++
++	if (xchg(&vcpu->idle_events.virtio_irq, 0U) |
++	    xchg(&vcpu->idle_events.vtimer_irq, 0U))
++		return 0;
+ 
+-	if (ns) {
++	max_poll = READ_ONCE(gzvm_halt_poll_max_ns);
++	if (!max_poll) {
+ 		gzvm_vtimer_set(vcpu, ns);
+ 		vcpu_block_wait(vcpu);
+ 		gzvm_vtimer_release(vcpu);
++		return 0;
++	}
++
++	poll_slot = &gzvm_vcpu_poll_ns[vcpu->gzvm->vm_id &
++				       (GZVM_HALT_POLL_VM_SLOTS - 1)][vcpu->vcpuid];
++	cur_poll = min_t(u32, READ_ONCE(*poll_slot), max_poll);
++	start = ktime_get();
++
++	if (cur_poll) {
++		u64 limit = min_t(u64, cur_poll, ns);
++		ktime_t stop = ktime_add_ns(start, limit);
++
++		for (;;) {
++			if (READ_ONCE(vcpu->idle_events.virtio_irq) ||
++			    READ_ONCE(vcpu->idle_events.vtimer_irq)) {
++				xchg(&vcpu->idle_events.virtio_irq, 0U);
++				xchg(&vcpu->idle_events.vtimer_irq, 0U);
++				return 0;
++			}
++			if (signal_pending(current))
++				return 0;
++			if (need_resched())
++				break;
++			if (!ktime_before(ktime_get(), stop))
++				break;
++			cpu_relax();
++		}
++		elapsed = (u64)ktime_to_ns(ktime_sub(ktime_get(), start));
++		if (elapsed >= ns)
++			return 0;
++	}
++
++	gzvm_vtimer_set(vcpu, ns - elapsed);
++	woke = vcpu_block_wait(vcpu);
++	gzvm_vtimer_release(vcpu);
++
++	block_ns = (u64)ktime_to_ns(ktime_sub(ktime_get(), start));
++	if ((woke & 1U) && block_ns <= max_poll) {
++		cur_poll = cur_poll ? min_t(u32, cur_poll * 2U, max_poll) :
++				      min_t(u32, GZVM_HALT_POLL_GROW_START_NS, max_poll);
++		WRITE_ONCE(*poll_slot, cur_poll);
++	} else if (block_ns > max_poll) {
++		WRITE_ONCE(*poll_slot, 0U);
+ 	}
+ 
+-	return ret;
++	return 0;
+ }
+ 
+ void gzvm_handle_guest_ipi(struct gzvm_vcpu *vcpu)
+--- a/gzvm_vcpu.c
++++ b/gzvm_vcpu.c
+@@ -198,13 +198,18 @@
+ 		trace_android_vh_gzvm_vcpu_exit_reason(vcpu, &need_userspace);
+ 	}
+ 
+-	if (copy_to_user(argp, vcpu->run, sizeof(struct gzvm_vcpu_run)))
+-		return -EFAULT;
++	if (need_userspace) {
++		if (copy_to_user(argp, vcpu->run, sizeof(struct gzvm_vcpu_run)))
++			return -EFAULT;
++		return 0;
++	}
+ 	if (signal_pending(current)) {
+ 		// invoke hvc to inform gz to map memory
+ 		gzvm_arch_inform_exit(vcpu->gzvm->vm_id);
+ 		return -ERESTARTSYS;
+ 	}
++	if (copy_to_user(argp, vcpu->run, sizeof(struct gzvm_vcpu_run)))
++		return -EFAULT;
+ 	return 0;
+ }
+ 
+--- a/gzvm_mmu.c
++++ b/gzvm_mmu.c
+@@ -172,6 +172,62 @@
+ 	return ret;
+ }
+ 
++static int pin_pages_batch(struct gzvm *vm, struct gzvm_memslot *slot,
++			   u64 start_gfn, u32 batch, struct page **pages,
++			   struct gzvm_pinned_page **ppages)
++{
++	unsigned int flags = FOLL_HWPOISON | FOLL_LONGTERM | FOLL_WRITE;
++	struct mm_struct *mm = current->mm;
++	unsigned long start_hva;
++	u32 done = 0, i;
++	int ret;
++
++	if (gzvm_gfn_to_hva_memslot(slot, start_gfn, (u64 *)&start_hva) != 0)
++		return -EINVAL;
++
++	for (i = 0; i < batch; i++) {
++		ppages[i] = kmalloc(sizeof(*ppages[i]), GFP_KERNEL_ACCOUNT);
++		if (!ppages[i]) {
++			while (i--)
++				kfree(ppages[i]);
++			return -ENOMEM;
++		}
++	}
++
++	mmap_read_lock(mm);
++	while (done < batch) {
++		ret = pin_user_pages(start_hva + (unsigned long)done * PAGE_SIZE,
++				     batch - done, flags, pages + done);
++		if (ret <= 0)
++			break;
++		done += ret;
++	}
++	mmap_read_unlock(mm);
++
++	if (unlikely(done != batch)) {
++		if (done)
++			unpin_user_pages(pages, done);
++		for (i = 0; i < batch; i++)
++			kfree(ppages[i]);
++		return -EFAULT;
++	}
++
++	mutex_lock(&vm->mem_lock);
++	for (i = 0; i < batch; i++) {
++		ppages[i]->page = pages[i];
++		ppages[i]->ipa = PFN_PHYS(start_gfn + i);
++		ret = gzvm_insert_ppage(vm, ppages[i]);
++		if (ret == -EEXIST) {
++			kfree(ppages[i]);
++			unpin_user_pages(&pages[i], 1);
++		}
++		vm->demand_page_buffer[i] = page_to_pfn(pages[i]);
++	}
++	mutex_unlock(&vm->mem_lock);
++
++	return 0;
++}
++
+ static int handle_block_demand_page(struct gzvm *vm, int memslot_id, u64 gfn)
+ {
+ 	u32 nr_entries_all = GZVM_BLOCK_BASED_DEMAND_PAGE_SIZE / PAGE_SIZE;
+@@ -180,8 +236,10 @@
+ 	u64 start_gfn = ALIGN_DOWN(gfn, nr_entries_all);
+ 	u32 total_pages = memslot->npages;
+ 	u64 base_gfn = memslot->base_gfn;
+-	u64 pfn, __gfn;
+-	int ret, i;
++	struct page **pages = NULL;
++	struct gzvm_pinned_page **ppages = NULL;
++	size_t arr_size = (size_t)nr_entries * sizeof(void *);
++	int ret = 0;
+ 
+ 	if (start_gfn < base_gfn)
+ 		start_gfn = base_gfn;
+@@ -191,29 +249,48 @@
+ 	if (start_gfn + nr_entries_all > base_gfn + total_pages)
+ 		end_gfn = base_gfn + total_pages;
+ 
++	pages = alloc_pages_exact(arr_size, GFP_KERNEL_ACCOUNT);
++	ppages = alloc_pages_exact(arr_size, GFP_KERNEL_ACCOUNT);
++
+ 	mutex_lock(&vm->demand_paging_lock);
+ 	for (; start_gfn < end_gfn; start_gfn += nr_entries)  {
++		u32 batch = nr_entries;
++
+ 		/*
+ 		 * If the start/end gfn of this demand paging block is outside the
+-		 * memory region of memslot, adjust the start_gfn/nr_entries.
++		 * memory region of memslot, adjust the batch size.
+ 		 */
+-		if (start_gfn + nr_entries > base_gfn + total_pages)
+-			nr_entries = base_gfn + total_pages - start_gfn;
++		if (start_gfn + batch > base_gfn + total_pages)
++			batch = base_gfn + total_pages - start_gfn;
+ 
+-		for (i = 0, __gfn = start_gfn; i < nr_entries; i++, __gfn++) {
+-			ret = gzvm_vm_allocate_guest_page(vm, memslot, __gfn,
+-							  &pfn);
++		if (likely(pages && ppages)) {
++			ret = pin_pages_batch(vm, memslot, start_gfn, batch,
++					      pages, ppages);
+ 			if (unlikely(ret)) {
+-				pr_notice("VM-%u failed to allocate page for GFN 0x%llx (%d)\n",
+-					  vm->vm_id, __gfn, ret);
++				pr_notice("VM-%u failed batch pin for GFN 0x%llx (%d)\n",
++					  vm->vm_id, start_gfn, ret);
+ 				ret = -ERR_FAULT;
+ 				goto err_unlock;
+ 			}
+-			vm->demand_page_buffer[i] = pfn;
++		} else {
++			u64 pfn, __gfn;
++			u32 i;
++
++			for (i = 0, __gfn = start_gfn; i < batch; i++, __gfn++) {
++				ret = gzvm_vm_allocate_guest_page(vm, memslot,
++								  __gfn, &pfn);
++				if (unlikely(ret)) {
++					pr_notice("VM-%u failed to allocate page for GFN 0x%llx (%d)\n",
++						  vm->vm_id, __gfn, ret);
++					ret = -ERR_FAULT;
++					goto err_unlock;
++				}
++				vm->demand_page_buffer[i] = pfn;
++			}
+ 		}
+ 
+ 		ret = gzvm_arch_map_guest_block(vm->vm_id, memslot_id,
+-						start_gfn, nr_entries);
++						start_gfn, batch);
+ 		if (unlikely(ret)) {
+ 			ret = -EFAULT;
+ 			goto err_unlock;
+@@ -221,6 +298,10 @@
+ 	}
+ err_unlock:
+ 	mutex_unlock(&vm->demand_paging_lock);
++	if (ppages)
++		free_pages_exact(ppages, arr_size);
++	if (pages)
++		free_pages_exact(pages, arr_size);
+ 	return ret;
+ }
+ 
+--- a/gzvm_main.c
++++ b/gzvm_main.c
+@@ -14,6 +14,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/sysfs.h>
+ #include <linux/soc/mediatek/gzvm_drv.h>
++#include "gzvm_common.h"
+ 
+ static struct gzvm_driver gzvm_drv = {
+ 	.drv_version = {
+@@ -86,6 +87,29 @@
+ 		.store = demand_paging_batch_pages_store,
+ };
+ 
++static ssize_t halt_poll_ns_show(struct kobject *kobj,
++				 struct kobj_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%u\n", READ_ONCE(gzvm_halt_poll_max_ns));
++}
++
++static ssize_t halt_poll_ns_store(struct kobject *kobj,
++				  struct kobj_attribute *attr,
++				  const char *buf, size_t count)
++{
++	int ret, temp;
++
++	ret = kstrtoint(buf, 10, &temp);
++	if (ret < 0)
++		return ret;
++
++	if (temp < 0 || temp > 500000)
++		return -EINVAL;
++
++	WRITE_ONCE(gzvm_halt_poll_max_ns, (u32)temp);
++	return count;
++}
++
+ /* /sys/kernel/gzvm/destroy_batch_pages */
+ static struct kobj_attribute destroy_batch_pages_attr = {
+ 		.attr = {
+@@ -96,6 +120,16 @@
+ 		.store = destroy_batch_pages_store,
+ };
+ 
++/* /sys/kernel/gzvm/halt_poll_ns */
++static struct kobj_attribute halt_poll_ns_attr = {
++		.attr = {
++			.name = "halt_poll_ns",
++			.mode = 0660,
++		},
++		.show = halt_poll_ns_show,
++		.store = halt_poll_ns_store,
++};
++
+ static int gzvm_drv_sysfs_init(void)
+ {
+ 	int ret = 0;
+@@ -115,6 +149,11 @@
+ 	if (ret)
+ 		pr_debug("failed to create destroy_batch_pages in /sys/kernel/gzvm\n");
+ 
++	ret = sysfs_create_file(gzvm_drv.sysfs_root_dir,
++				&halt_poll_ns_attr.attr);
++	if (ret)
++		pr_debug("failed to create halt_poll_ns in /sys/kernel/gzvm\n");
++
+ 	return ret;
+ }
+ 
+--- a/gzvm_vm.c
++++ b/gzvm_vm.c
+@@ -220,8 +220,10 @@
+ 		void __user *attr_addr = u64_to_user_ptr(gzvm_dev->attr_addr);
+ 
+ 		/* Size of device specific data should not be over a page. */
+-		if (attr_size > PAGE_SIZE)
+-			return -EINVAL;
++		if (attr_size > PAGE_SIZE) {
++			ret = -EINVAL;
++			goto err_free_dev;
++		}
+ 
+ 		dev_data = alloc_pages_exact(attr_size, GFP_KERNEL);
+ 		if (!dev_data) {
