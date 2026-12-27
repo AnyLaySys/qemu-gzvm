@@ -17,6 +17,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Alhkxsj/virtio-kbase
+          path: _virtio-kbase
+          persist-credentials: false
       - name: Prepare Android toolchain
         run: |
           sudo apt-get update -qq
@@ -44,6 +49,7 @@ jobs:
       - name: Build ARM64 executable and JNI
         run: |
           export alsDir="$RUNNER_TEMP/als"
+          export VKBASE_SRC="$PWD/_virtio-kbase"
           mkdir -p "$alsDir/app/src/main"
           GZVM_RAMFB_DIAGNOSTIC=${{ matrix.variant == 'diagnostic' && '1' || '0' }} bash build.sh
           tar -czf android-gzvm.tar.gz -C build/out qemu-gzvm -C "$alsDir/app/src/main" jniLibs

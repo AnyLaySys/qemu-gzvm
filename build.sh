@@ -38,6 +38,7 @@ epoxyGitUrl="https://github.com/anholt/libepoxy.git"
 libucontextGitUrl="https://github.com/kaniini/libucontext.git"
 liburingGitUrl="https://github.com/axboe/liburing.git"
 virglGitUrl="https://github.com/AnyLaySys/virglrenderer.git"
+vkbaseGitUrl="${VKBASE_GIT_URL:-https://github.com/Alhkxsj/virtio-kbase.git}"
 case "$hostOs" in
   linux) hostTag="linux-x86_64" ;;
   darwin) hostTag="darwin-x86_64" ;;
@@ -71,8 +72,7 @@ if [ ! -f "$virglPatch" ]; then
   exit 1
 fi
 if [ ! -d "$vkbaseSrc" ]; then
-  echo "缺少 virtio-kbase 源码目录: $vkbaseSrc" >&2
-  exit 1
+  vkbaseSrc="$srcDir/virtio-kbase"
 fi
 export AR="$toolchain/bin/llvm-ar"
 export CC="$toolchain/bin/${targetTriple}${apiLevel}-clang"
@@ -254,6 +254,9 @@ fetchSources() {
   fetchGit "$liburingGitUrl" "$liburingSrc" --branch liburing-2.8
   fetchGit "$epoxyGitUrl" "$epoxySrc"
   fetchGit "$virglGitUrl" "$virglSrc"
+  if [ ! -d "$vkbaseSrc" ]; then
+    fetchGit "$vkbaseGitUrl" "$vkbaseSrc"
+  fi
   fetch "https://github.com/libffi/libffi/releases/download/v${libffiVer}/libffi-${libffiVer}.tar.gz" "$srcDir/libffi-${libffiVer}.tar.gz"
   fetch "https://github.com/PhilipHazel/pcre2/releases/download/pcre2-${pcre2Ver}/pcre2-${pcre2Ver}.tar.bz2" "$srcDir/pcre2-${pcre2Ver}.tar.bz2"
   fetch "https://download.gnome.org/sources/glib/${glibVer%.*}/glib-${glibVer}.tar.xz" "$srcDir/glib-${glibVer}.tar.xz"
@@ -694,6 +697,33 @@ packageQemu() {
   echo "QEMU: $qemuDir"
   echo "JNI: $jniDir/libqemu-gzvm.so"
 }
+buildGzvmModule() {
+  if [[ "${BUILD_GZVM_KO:-0}" != 1 ]]; then
+    return 0
+  fi
+  local ksrc="${GZVM_KERNEL_SRC:-$HOME/android_kernel_oneplus_mt6991}"
+  local kcfg="${GZVM_KERNEL_CONFIG:-$scriptDir/scripts/gzvm-module/mt6991-6.6.89.config.gz}"
+  local kobj="${GZVM_KERNEL_OBJ:-$buildDir/gzvm-kbuild-base}"
+  local kout="$buildDir/gzvm-module-out"
+  local kmode="${GZVM_KO_MODE:-perf}"
+  local ktarget="${GZVM_KO_TARGET:-reference}"
+  if [ ! -d "$ksrc" ]; then
+    echo "克隆内核源码用于构建 gzvm.ko..."
+    git clone --depth 1 --branch main https://github.com/Alhkxsj/android_kernel_oneplus_mt6991.git "$ksrc"
+  fi
+  if [ ! -f "$kobj/include/generated/utsrelease.h" ]; then
+    rm -rf "$kobj"
+    JOBS="$nCpu" bash "$scriptDir/scripts/gzvm-module/prepare.sh" "$ksrc" "$kobj" "$kcfg"
+  fi
+  rm -rf "$kout"
+  JOBS="$nCpu" bash "$scriptDir/scripts/gzvm-module/build.sh" "$ksrc" "$kobj" "$kout" "$kmode" "$ktarget"
+  if [ -f "$kout/gzvm.ko" ]; then
+    cp -f "$kout/gzvm.ko" "$outDir/gzvm.ko"
+  elif [ -f "$kout/gzvm.ko.reference" ]; then
+    cp -f "$kout/gzvm.ko.reference" "$outDir/gzvm.ko"
+  fi
+  echo "GZVM KO: $outDir/gzvm.ko"
+}
 mkdir -p "$buildDir" "$srcDir" "$outDir" "$prefix"
 fetchSources
 buildLibffi
@@ -709,6 +739,7 @@ buildVirglrenderer
 buildVirtioKbase
 buildQemu
 packageQemu
+buildGzvmModule
 bundle="$buildDir/android-gzvm.tar.gz"
 tar -czf "$bundle.tmp" -C "$outDir" qemu-gzvm jniLibs
 mv "$bundle.tmp" "$bundle"
