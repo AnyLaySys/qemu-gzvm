@@ -93,18 +93,3 @@
 +
  	if (args->flags & GZVM_IRQFD_FLAG_DEASSIGN)
  		return gzvm_irqfd_deassign(gzvm, args);
-
---- a/gzvm_ioeventfd.c
-+++ b/gzvm_ioeventfd.c
-@@ -41,9 +41,10 @@
- 		     (_p->len == p->len &&
- 		      (_p->wildcard || p->wildcard ||
- 		       _p->datamatch == p->datamatch))))
- 			return true;
--		if (p->addr >= _p->addr && p->addr < _p->addr + _p->len)
-+		if (p->addr != _p->addr &&
-+		    p->addr >= _p->addr && p->addr < _p->addr + _p->len)
- 			return true;
- 	}
- 
- 	return false;
