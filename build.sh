@@ -87,10 +87,22 @@ export PKG_CONFIG_PATH="$PKG_CONFIG_LIBDIR"
 fetch() {
   local url="$1"
   local out="$2"
-  if [ ! -f "$out" ]; then
-    echo "下载 $url"
-    curl -L --fail --retry 3 -o "$out" "$url"
+  shift 2
+  if [ -f "$out" ]; then
+    return 0
   fi
+  local candidate tmp="${out}.tmp"
+  for candidate in "$url" "$@"; do
+    echo "下载 $candidate"
+    rm -f "$tmp"
+    if curl -L --fail --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 2 -o "$tmp" "$candidate"; then
+      mv -f "$tmp" "$out"
+      return 0
+    fi
+    echo "下载失败，尝试下一个镜像: $candidate" >&2
+  done
+  rm -f "$tmp"
+  return 1
 }
 fetchGit() {
   local url="$1"
@@ -260,7 +272,9 @@ fetchSources() {
   fetch "https://github.com/libffi/libffi/releases/download/v${libffiVer}/libffi-${libffiVer}.tar.gz" "$srcDir/libffi-${libffiVer}.tar.gz"
   fetch "https://github.com/PhilipHazel/pcre2/releases/download/pcre2-${pcre2Ver}/pcre2-${pcre2Ver}.tar.bz2" "$srcDir/pcre2-${pcre2Ver}.tar.bz2"
   fetch "https://download.gnome.org/sources/glib/${glibVer%.*}/glib-${glibVer}.tar.xz" "$srcDir/glib-${glibVer}.tar.xz"
-  fetch "https://www.cairographics.org/releases/pixman-${pixmanVer}.tar.gz" "$srcDir/pixman-${pixmanVer}.tar.gz"
+  fetch "https://www.cairographics.org/releases/pixman-${pixmanVer}.tar.gz" "$srcDir/pixman-${pixmanVer}.tar.gz" \
+    "https://xorg.freedesktop.org/releases/individual/lib/pixman-${pixmanVer}.tar.gz" \
+    "https://deb.debian.org/debian/pool/main/p/pixman/pixman_${pixmanVer}.orig.tar.gz"
   if [ ! -f "$scriptDir/subprojects/dtc/meson.build" ] || [ ! -f "$scriptDir/subprojects/keycodemapdb/README" ]; then
     meson subprojects download --sourcedir "$scriptDir" dtc keycodemapdb
   fi
