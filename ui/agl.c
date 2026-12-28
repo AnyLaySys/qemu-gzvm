@@ -38,6 +38,8 @@ typedef struct AGLState {
     pthread_cond_t idle;
     pthread_t thread;
     bool thread_started;
+    bool presenting;
+    uint64_t applied_window;
     bool stopping;
     bool rendering;
     ANativeWindow *pending_window;
@@ -220,6 +222,11 @@ static void agl_apply_window(EGLSurface *surface, ANativeWindow **window,
     }
 
     agl_release_surface(surface, window);
+    /* Acknowledge only after EGL and the old ANativeWindow are released. */
+    pthread_mutex_lock(&agl.lock);
+    agl.applied_window = next_serial;
+    pthread_cond_broadcast(&agl.idle);
+    pthread_mutex_unlock(&agl.lock);
     *serial = next_serial;
     *window = next;
     if (!next) {
@@ -485,6 +492,9 @@ static void *agl_render_thread(void *opaque)
     bool gl_ready = false;
 
     pthread_setname_np(pthread_self(), "agl-present");
+    pthread_mutex_lock(&agl.lock);
+    agl.presenting = true;
+    pthread_mutex_unlock(&agl.lock);
 
     for (;;) {
         AGLFrame frame = { 0 };
@@ -780,6 +790,10 @@ frame_done:
         }
     }
     agl_release_surface(&surface, &window);
+    pthread_mutex_lock(&agl.lock);
+    agl.presenting = false;
+    pthread_cond_broadcast(&agl.idle);
+    pthread_mutex_unlock(&agl.lock);
     return NULL;
 }
 
@@ -1396,9 +1410,13 @@ void agl_set_window(ANativeWindow *window, uint32_t refresh_rate)
     agl.refresh_rate = refresh_rate;
     agl.output_width = width;
     agl.output_height = height;
-    agl.window_serial++;
+    uint64_t requested = ++agl.window_serial;
     agl.frame_serial++;
     pthread_cond_signal(&agl.cond);
+    /* SurfaceHolder.surfaceDestroyed must not return while still drawing. */
+    while (!window && agl.presenting && agl.applied_window < requested) {
+        pthread_cond_wait(&agl.idle, &agl.lock);
+    }
     pthread_mutex_unlock(&agl.lock);
     if (old) {
         ANativeWindow_release(old);
