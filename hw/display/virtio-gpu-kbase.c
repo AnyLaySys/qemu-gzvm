@@ -701,9 +701,13 @@ static void vkbase_copy_guest_blob_rect(struct vkbase_res_entry *entry,
     size_t row_bytes = (size_t)w * bpp;
 
     for (uint32_t row = 0; row < h; row++) {
-        size_t src_off = entry->guest_fb.offset +
-                         (size_t)(y + row) * src_stride +
-                         (size_t)x * bpp;
+        uint64_t row_off = (uint64_t)(y + row) * src_stride + (uint64_t)x * bpp;
+        if (entry->guest_fb.offset > entry->size ||
+            row_off > entry->size - entry->guest_fb.offset ||
+            row_bytes > entry->size - entry->guest_fb.offset - row_off) {
+            break;
+        }
+        size_t src_off = (size_t)(entry->guest_fb.offset + row_off);
         uint8_t *dst_row = dst + (size_t)(y + row) * dst_stride +
                            (size_t)x * bpp;
         iov_to_buf(entry->iov, entry->iov_cnt, src_off, dst_row, row_bytes);
