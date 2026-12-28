@@ -386,7 +386,10 @@ static jint jni_run(JNIEnv *env, jobject self, jstring work_dir,
     }
 
     aaudio_set_input_fd(audio_fd);
-    log_started = jni_log_start(&log);
+    /* ALS may already own a PTY. Keep guest serial output off logcat. */
+    if (!isatty(STDOUT_FILENO)) {
+        log_started = jni_log_start(&log);
+    }
     __android_log_print(ANDROID_LOG_INFO, "QEMU-GZVM",
                         "starting with %d arguments", argc);
     jni_exit_status = EXIT_FAILURE;

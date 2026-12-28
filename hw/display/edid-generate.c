@@ -220,17 +220,26 @@ static void edid_desc_text(uint8_t *desc, uint8_t type,
     desc[5 + len] = '\n';
 }
 
-static void edid_desc_ranges(uint8_t *desc)
+static void edid_desc_ranges(uint8_t *desc, uint32_t rate_mhz,
+                             uint32_t height, const Timings *timings)
 {
+    /* Include the preferred timing, rounding both upper limits upwards. */
+    uint64_t lines = (uint64_t)height + timings->yblank;
+    uint64_t vmax = MAX(125, DIV_ROUND_UP((uint64_t)rate_mhz, 1000));
+    uint64_t hmax = MAX(160, DIV_ROUND_UP(lines * rate_mhz, 1000000));
+
+    /* EDID 1.4 can add 255 once to each range limit. Omit an optional
+     * range descriptor rather than advertising an impossible ceiling. */
+    if (vmax > 510 || hmax > 510) {
+        edid_desc_type(desc, 0x10);
+        return;
+    }
     edid_desc_type(desc, 0xfd);
-
-    /* vertical (50 -> 125 Hz) */
-    desc[5] =  50;
-    desc[6] = 125;
-
-    /* horizontal (30 -> 160 kHz) */
-    desc[7] =  30;
-    desc[8] = 160;
+    desc[4] = (vmax > 255 ? 0x02 : 0) | (hmax > 255 ? 0x08 : 0);
+    desc[5] = 50;
+    desc[6] = vmax > 255 ? vmax - 255 : vmax;
+    desc[7] = 30;
+    desc[8] = hmax > 255 ? hmax - 255 : hmax;
 
     /* max dot clock (2550 MHz) */
     desc[9] = 2550 / 10;
@@ -513,7 +522,7 @@ void qemu_edid_generate(uint8_t *edid, size_t size,
      * so dta descriptor offsets don't move any more.
      */
 
-    edid_desc_ranges(desc);
+    edid_desc_ranges(desc, refresh_rate, info->prefy, &timings);
     desc = edid_desc_next(edid, dta, desc);
 
     if (desc && info->name) {
