@@ -53,43 +53,63 @@ void virt_gzvm_init(VirtMachineState *vms)
                           &has_kbase, NULL);
     }
 
-    if (has_kbase) {
-        const char *mmio64_env = getenv("GZVM_MMIO64_BASE");
-        vms->memmap[VIRT_PCIE_MMIO].base = 0x10000000ULL;
-        vms->memmap[VIRT_PCIE_MMIO].size = 0x2E000000ULL;
-        if (!mmio64_env || strcmp(mmio64_env, "0") != 0) {
-            MachineState *ms = MACHINE(vms);
-            hwaddr ram_top = vms->memmap[VIRT_MEM].base + ms->ram_size;
-            hwaddr high_base = mmio64_env
-                ? strtoull(mmio64_env, NULL, 0)
-                : MAX(0x400000000ULL, ROUND_UP(ram_top, 4 * GiB));
-            hwaddr high_size = 4 * GiB;
-            vms->memmap[VIRT_HIGH_PCIE_MMIO].base = high_base;
-            vms->memmap[VIRT_HIGH_PCIE_MMIO].size = high_size;
-            vms->highmem_mmio = true;
-            if (vms->highest_gpa < high_base + high_size - 1) {
-                vms->highest_gpa = high_base + high_size - 1;
-            }
-            gz_report("gzvm: PCIe MMIO32 0x%" PRIx64 "+0x%" PRIx64
-                      " MMIO64 0x%" PRIx64 "+0x%" PRIx64 " (kbase=1)",
-                      vms->memmap[VIRT_PCIE_MMIO].base,
-                      vms->memmap[VIRT_PCIE_MMIO].size,
-                      high_base, high_size);
-        } else {
-            vms->highmem_mmio = false;
-            gz_report("gzvm: PCIe MMIO32 0x%" PRIx64 "+0x%" PRIx64 " (kbase=1)",
-                      vms->memmap[VIRT_PCIE_MMIO].base,
-                      vms->memmap[VIRT_PCIE_MMIO].size);
-        }
-    } else {
-        /* Keep exact upstream GZVM PCIe MMIO window for VirGL / ramfb. */
+    const char *legacy_mmio32 = getenv("GZVM_LEGACY_MMIO32");
+    bool use_legacy_mmio32 = !has_kbase && legacy_mmio32 &&
+                             (!strcmp(legacy_mmio32, "1") ||
+                              !strcmp(legacy_mmio32, "on"));
+
+    if (use_legacy_mmio32) {
+        /* Legacy opt-in 16 MiB PCIe MMIO32 window (0x0B000000 + 16 MiB). */
         vms->memmap[VIRT_PCIE_MMIO].base = 0x0B000000ULL;
         vms->memmap[VIRT_PCIE_MMIO].size = 16 * MiB;
         vms->highmem_mmio = false;
         gz_report("gzvm: PCIe MMIO window 0x%" PRIx64 " size 0x%" PRIx64
-                  " (kbase=0)",
+                  " (legacy32=1)",
                   vms->memmap[VIRT_PCIE_MMIO].base,
                   vms->memmap[VIRT_PCIE_MMIO].size);
+    } else {
+        /*
+         * Verified against MT6991 gz.img (payload 0x03af40-0x03af94): EL2
+         * registers 0x00000000..0x3FFD0000 as a contiguous MMIO forwarding
+         * window with no conflicts in 0x10000000..0x3E000000 (736 MiB).
+         * Unify default MMIO32 across kbase, VirGL, ramfb, and Windows guests.
+         */
+        vms->memmap[VIRT_PCIE_MMIO].base = 0x10000000ULL;
+        vms->memmap[VIRT_PCIE_MMIO].size = 0x2E000000ULL;
+        if (has_kbase) {
+            const char *mmio64_env = getenv("GZVM_MMIO64_BASE");
+            if (!mmio64_env || strcmp(mmio64_env, "0") != 0) {
+                MachineState *ms = MACHINE(vms);
+                hwaddr ram_top = vms->memmap[VIRT_MEM].base + ms->ram_size;
+                hwaddr high_base = mmio64_env
+                    ? strtoull(mmio64_env, NULL, 0)
+                    : MAX(0x400000000ULL, ROUND_UP(ram_top, 4 * GiB));
+                hwaddr high_size = 4 * GiB;
+                vms->memmap[VIRT_HIGH_PCIE_MMIO].base = high_base;
+                vms->memmap[VIRT_HIGH_PCIE_MMIO].size = high_size;
+                vms->highmem_mmio = true;
+                if (vms->highest_gpa < high_base + high_size - 1) {
+                    vms->highest_gpa = high_base + high_size - 1;
+                }
+                gz_report("gzvm: PCIe MMIO32 0x%" PRIx64 "+0x%" PRIx64
+                          " MMIO64 0x%" PRIx64 "+0x%" PRIx64 " (kbase=1)",
+                          vms->memmap[VIRT_PCIE_MMIO].base,
+                          vms->memmap[VIRT_PCIE_MMIO].size,
+                          high_base, high_size);
+            } else {
+                vms->highmem_mmio = false;
+                gz_report("gzvm: PCIe MMIO32 0x%" PRIx64 "+0x%" PRIx64
+                          " (kbase=1)",
+                          vms->memmap[VIRT_PCIE_MMIO].base,
+                          vms->memmap[VIRT_PCIE_MMIO].size);
+            }
+        } else {
+            vms->highmem_mmio = false;
+            gz_report("gzvm: PCIe MMIO32 0x%" PRIx64 "+0x%" PRIx64
+                      " (kbase=0)",
+                      vms->memmap[VIRT_PCIE_MMIO].base,
+                      vms->memmap[VIRT_PCIE_MMIO].size);
+        }
     }
 
     vms->highmem_redists = false;

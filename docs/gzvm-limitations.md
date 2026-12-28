@@ -8,12 +8,12 @@
 
 | 项目 | 当前限制与影响 | 代码依据 |
 | --- | --- | --- |
-| PCI 地址空间 | 项目记录的 Stage-2 MMIO 转发范围低于 `0x10000000`。ECAM 从 `0x0f000000` 开始，PCI MMIO 从 `0x0b000000` 开始，仅 16 MiB。高位 ECAM、MMIO 和 Redistributor 窗口关闭，大 BAR 可能无法分配。该边界不限制 RAM 容量。 | [README](../README.md#limits)、[virt_gzvm_init](../hw/arm/virt-gzvm.c) |
+| PCI 地址空间 | EL2 `gz.img` 实际注册的 MMIO 转发窗口为 `0x00000000`–`0x3FFD0000` 与 `0x40000000`–`0x7FC00000`（`>= 0x7FC00000` 仅支持 `GZVM_SET_USER_MEMORY_REGION` 映射的 RAM / hostmem BAR）。ECAM 从 `0x0F000000` 开始；默认 `VIRT_PCIE_MMIO` 已统一放宽至 `0x10000000` + `0x2E000000`（736 MiB，避开 `0x3FFD0000` 空洞），可通过 `GZVM_LEGACY_MMIO32=1` 回退至 `0x0B000000` + 16 MiB。高位 ECAM 和高位 Redistributor 窗口仍关闭；`virtio-gpu-kbase` 启用 64 位 `MMIO64` 专供单槽 Arena BAR。 | [README](../README.md#limits)、[virt_gzvm_init](../hw/arm/virt-gzvm.c) |
 | GIC 地址 | 后端按 Distributor `0x08000000`、Redistributor `0x080a0000` 检查。地址不一致时会告警，不能假定修改设备树就能重定位。 | [gzvm_set_gic_bases](../target/arm/gzvm.c) |
 | MSI / MSI-X | 当前使用 GICv2m，没有 ITS/LPI。SPI 索引从 48 开始，对应 INTID 80。按 PCI 需求分配，普通布局上限为 112 − 48 = 64，legacy SMMUv3 布局为 74 − 48 = 26。多个设备共享这段空间。 | [gzvm_set_msi_vectors](../hw/arm/virt.c)、[编号约定](../include/hw/arm/gzvm-msi.h)、[边界测试](../tests/gzvm-msi.c) |
 | MSI 注入 | 按向量注册 IRQFD，注册数可能少于向量数。未注册的向量走普通中断注入。`GZVM_MSI_IRQFD=off` 关闭这条加速路径，仍保留 MSI。 | [注册](../accel/gzvm/gzvm-vm-start.c)、[gzvm_v2m_write](../hw/arm/virt.c) |
 | VirtIO PCI INTx | 代码注释指出 GZ 投递时消耗 pending 位。引脚保持高电平时，新完成事件可能需要再次注入。主线保留 PCI 共享线记账，避开屏蔽状态和首次上升沿。此处 IRQFD 未传 resamplefd，不能把重新注入当作已收到客户机 EOI。`GZVM_INTX_IRQFD=off` 单独控制此路径。 | [virtio_pci_intx_update](../hw/virtio/virtio-pci.c)、[gzvm_add_irqfd](../accel/gzvm/gzvm-irq.c) |
-| VirtIO 队列 | 默认不提供 `VIRTIO_RING_F_EVENT_IDX`。主线警告开启后在 4 个或更多 vCPU 时可能停队。`GZVM_EVENT_IDX=on` 仅供排查。单次网络超时不足以认定命中此问题。 | [gzvm_event_idx_allowed](../accel/gzvm/gzvm-accel-ops.c) |
+| VirtIO 队列 | 默认不提供 `VIRTIO_RING_F_EVENT_IDX`。原版内核 `gzvm.ko` 存在三处并发竞态：① `gzvm_irqchip_inject_irq` 先 `gzvm_vcpu_wakeup_all()` 再 `gzvm_arch_inject_irq()`，4+ vCPU 下空闲核可能在中断写入 vGIC 前醒来并重入 WFI 丢失单次 `EVENT_IDX` 通知；② `idle_events.virtio_irq` 非原子读改写/清零丢失并发唤醒；③ `gzvm_irqfd_assign` 忽略 `vfs_poll` 初始 `EPOLLIN` 且 `gzvm_ioeventfd` 碰撞检查误拦同地址不同 `datamatch` 注册。内核侧修复见 [idle-irq.patch](../scripts/gzvm-module/idle-irq.patch)；未加载修复版 `gzvm.ko` 时保持默认关闭，`GZVM_EVENT_IDX=on` 供加载修复模块后验证。 | [gzvm_event_idx_allowed](../accel/gzvm/gzvm-accel-ops.c)、[idle-irq.patch](../scripts/gzvm-module/idle-irq.patch) |
 | 寄存器回读 | 软件读取只返回 QEMU 保存的 PSTATE、PC、X0。用这些值不能确定运行中的次核停在哪条指令，也不能据此还原实时页表基址。 | [gzvm_get_one_reg_sw](../target/arm/gzvm.c) |
 | 退出事件 | 运行循环对收到的 HYPERCALL 记录未处理调用，对 GZ、IPI、IDLE 返回 `EXCP_INTERRUPT`。退出计数本身不能证明次核已执行入口或完成中断应答。 | [vCPU 退出分派](../accel/gzvm/gzvm.c) |
 | 按需分页 | 源码注释说明，尚无物理页支撑的映射可能触发 SIGBUS。补页路径依赖已登记的内存槽，不能把任意 SIGBUS 都视作正常缺页。 | [信号处理说明](../accel/gzvm/gzvm-signal.c) |
