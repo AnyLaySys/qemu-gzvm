@@ -191,6 +191,9 @@ static void agl_dirty_locked(int x, int y, int w, int h)
 
 static void agl_release_surface(EGLSurface *surface, ANativeWindow **window)
 {
+    if (*surface != EGL_NO_SURFACE && eglGetCurrentSurface(EGL_DRAW) == *surface) {
+        glFinish();
+    }
     eglMakeCurrent(qemu_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE,
                    EGL_NO_CONTEXT);
     if (*surface != EGL_NO_SURFACE) {
@@ -259,7 +262,8 @@ static void agl_apply_window(EGLSurface *surface, ANativeWindow **window,
         agl_release_surface(surface, window);
         return;
     }
-    eglSwapInterval(qemu_egl_display, 0);
+    /* Pace swaps to avoid replacing frames still queued for BLAST. */
+    eglSwapInterval(qemu_egl_display, 1);
 }
 
 static bool agl_take_frame(AGLFrame *frame)
