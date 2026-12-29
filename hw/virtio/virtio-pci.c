@@ -1998,8 +1998,9 @@ static void virtio_pci_device_write(void *opaque, hwaddr addr,
 }
 
 static void virtio_pci_modern_regions_init(VirtIOPCIProxy *proxy,
-                                           const char *vdev_name)
+                                           VirtIODevice *vdev)
 {
+    const char *vdev_name = vdev->name;
     static const MemoryRegionOps common_ops = {
         .read = virtio_pci_common_read,
         .write = virtio_pci_common_write,
@@ -2062,7 +2063,15 @@ static void virtio_pci_modern_regions_init(VirtIOPCIProxy *proxy,
                           proxy->isr.size);
 
     g_string_printf(name, "virtio-pci-device-%s", vdev_name);
-    memory_region_init_io(&proxy->device.mr, OBJECT(proxy),
+    /*
+     * GPU reset waits for its BH with the BQL dropped while the common
+     * BAR guard is held. GPU config only snapshots state or clears events;
+     * give it the GPU's own guard so another CPU can read it during reset.
+     * Keep queue notification and common config in the transport domain.
+     */
+    memory_region_init_io(&proxy->device.mr,
+                          vdev->device_id == VIRTIO_ID_GPU ?
+                          OBJECT(vdev) : OBJECT(proxy),
                           &device_ops,
                           proxy,
                           name->str,
@@ -2237,7 +2246,7 @@ static void virtio_pci_device_plugged(DeviceState *d, Error **errp)
 
         struct virtio_pci_cfg_cap *cfg_mask;
 
-        virtio_pci_modern_regions_init(proxy, vdev->name);
+        virtio_pci_modern_regions_init(proxy, vdev);
 
         virtio_pci_modern_mem_region_map(proxy, &proxy->common, &cap);
         virtio_pci_modern_mem_region_map(proxy, &proxy->isr, &cap);

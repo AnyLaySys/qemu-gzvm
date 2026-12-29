@@ -31,10 +31,20 @@ static void virtio_gpu_kbase_pci_initfn(Object *obj)
     VIRTIO_GPU_PCI_BASE(obj)->vgpu = VIRTIO_GPU_BASE(&dev->vdev);
 }
 
+static void virtio_gpu_kbase_pci_class_init(ObjectClass *klass, const void *data)
+{
+    PCIDeviceClass *pc = PCI_DEVICE_CLASS(klass);
+
+    /* Allow a Windows INF to distinguish kbase from generic virtio-gpu. */
+    pc->subsystem_vendor_id = PCI_VENDOR_ID_REDHAT_QUMRANET;
+    pc->subsystem_id = 0x5061;
+}
+
 static const VirtioPCIDeviceTypeInfo virtio_gpu_kbase_pci_info = {
     .generic_name = TYPE_VIRTIO_GPU_KBASE_PCI,
     .parent = TYPE_VIRTIO_GPU_PCI_BASE,
     .instance_size = sizeof(VirtIOGPUKbasePCI),
+    .class_init = virtio_gpu_kbase_pci_class_init,
     .instance_init = virtio_gpu_kbase_pci_initfn,
 };
 module_obj(TYPE_VIRTIO_GPU_KBASE_PCI);
