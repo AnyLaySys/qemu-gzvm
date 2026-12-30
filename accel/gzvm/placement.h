@@ -2,6 +2,12 @@
 #ifndef GZVM_PLACEMENT_H
 #define GZVM_PLACEMENT_H
 
+/* Cover Windows loader and PCI enumeration on both phone profiles. */
+static inline int gzvm_boot_pin_seconds(int cpus)
+{
+    return cpus == 4 || cpus == 8 ? 60 : 15;
+}
+
 /* Explicit eight-core phone profile. All times are monotonic milliseconds. */
 enum GzvmPlacement { GZ_BOOT, GZ_ACTIVE, GZ_IDLE };
 

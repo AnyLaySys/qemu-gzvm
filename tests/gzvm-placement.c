@@ -5,6 +5,9 @@
 
 int main(void)
 {
+    for (int n = 1; n <= 64; n++) {
+        assert(gzvm_boot_pin_seconds(n) == ((n == 4 || n == 8) ? 60 : 15));
+    }
     int boot[] = { 0, 1, 2, 3, 1, 2, 3, 0 };
     for (int id = 0; id < 8; ++id) {
         assert(gzvm_host_cpu(id, gzvm_placement(59999, 50000)) == boot[id]);

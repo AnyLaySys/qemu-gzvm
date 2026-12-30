@@ -139,7 +139,7 @@ static void gzvm_accel_instance_init(Object *obj)
 
 /*
  * Keep vCPUs on their initial cores through firmware and PCI enumeration.
- * On MT6991 an eight-vCPU Windows boot can still be in the loader at 15s.
+ * On MT6991 Windows with four or eight vCPUs can still be in the loader at 15s.
  * Count only running VM time so a paused start cannot consume the window.
  */
 typedef struct {
@@ -203,7 +203,7 @@ static void gzvm_boot_pin_apply(void *opaque)
         return;
     }
 
-    int window_s = count == 8 ? 60 : 15;
+    int window_s = gzvm_boot_pin_seconds(count);
     int pinned = 0;
     for (int i = 0; i < count; i++) {
         cpu_set_t mask;
