@@ -40,6 +40,7 @@ typedef struct AGLState {
     bool thread_started;
     bool presenting;
     uint64_t applied_window;
+    unsigned window_retries;
     bool stopping;
     bool rendering;
     ANativeWindow *pending_window;
@@ -206,6 +207,36 @@ static void agl_release_surface(EGLSurface *surface, ANativeWindow **window)
     }
 }
 
+/*
+ * Surface ownership can overlap briefly when replacing the Android client.
+ * Retry the same window even when the guest is idle. A detach or shutdown
+ * must interrupt the backoff, and no frame may be held while waiting.
+ */
+static void agl_retry_window(uint64_t *serial)
+{
+    struct timespec deadline;
+    int ret = 0;
+
+    pthread_mutex_lock(&agl.lock);
+    if (agl.pending_window && agl.window_serial == *serial &&
+        agl.window_retries < 6 && !agl.stopping) {
+        unsigned delay_ms = 50U << agl.window_retries++;
+
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline.tv_nsec += (long)delay_ms * 1000000L;
+        deadline.tv_sec += deadline.tv_nsec / 1000000000L;
+        deadline.tv_nsec %= 1000000000L;
+        while (!agl.stopping && agl.window_serial == *serial && !ret) {
+            ret = pthread_cond_clockwait(&agl.cond, &agl.lock,
+                                         CLOCK_MONOTONIC, &deadline);
+        }
+        if (ret == ETIMEDOUT && !agl.stopping && agl.window_serial == *serial) {
+            *serial = 0; /* Force a fresh acquire on the next iteration. */
+        }
+    }
+    pthread_mutex_unlock(&agl.lock);
+}
+
 static void agl_apply_window(EGLSurface *surface, ANativeWindow **window,
                              uint64_t *serial)
 {
@@ -260,6 +291,7 @@ static void agl_apply_window(EGLSurface *surface, ANativeWindow **window,
         error_report("AGL: EGL window setup failed: %s",
                      qemu_egl_get_error_string());
         agl_release_surface(surface, window);
+        agl_retry_window(serial);
         return;
     }
     /* Pace swaps to avoid replacing frames still queued for BLAST. */
@@ -516,6 +548,7 @@ static void *agl_render_thread(void *opaque)
         int src_y2;
         GLuint source_texture;
         bool stale;
+        bool retry_window = false;
 
         pthread_mutex_lock(&agl.lock);
         while (!agl.stopping && rendered_serial == agl.frame_serial &&
@@ -534,6 +567,11 @@ static void *agl_render_thread(void *opaque)
             int nfd;
 
             pthread_mutex_lock(&agl.lock);
+            if (window_serial != agl.window_serial) {
+                /* Preserve the pending frame and fences for the new window. */
+                pthread_mutex_unlock(&agl.lock);
+                continue;
+            }
             rendered_serial = agl.frame_serial;
             fence = agl.fence;
             agl.fence = NULL;
@@ -557,6 +595,9 @@ static void *agl_render_thread(void *opaque)
         rendered_serial = frame.serial;
         if (!eglMakeCurrent(qemu_egl_display, surface, surface,
                             agl.render_context)) {
+            error_report("AGL: EGL make current failed: %s",
+                         qemu_egl_get_error_string());
+            retry_window = true;
             goto frame_done;
         }
         if (!gl_ready) {
@@ -741,10 +782,12 @@ static void *agl_render_thread(void *opaque)
         if (!eglSwapBuffers(qemu_egl_display, surface)) {
             error_report("AGL: EGL swap failed: %s",
                          qemu_egl_get_error_string());
-            agl_release_surface(&surface, &window);
+            retry_window = true;
+            goto frame_done;
         }
 
         pthread_mutex_lock(&agl.lock);
+        agl.window_retries = 0;
         agl.viewport_x = viewport_x;
         agl.viewport_y = window_height - viewport_y - viewport_height;
         agl.viewport_width = viewport_width;
@@ -773,6 +816,10 @@ frame_done:
         agl.rendering = false;
         pthread_cond_broadcast(&agl.idle);
         pthread_mutex_unlock(&agl.lock);
+        if (retry_window) {
+            agl_release_surface(&surface, &window);
+            agl_retry_window(&window_serial);
+        }
     }
 
     if (eglMakeCurrent(qemu_egl_display, agl.render_surface,
@@ -1388,9 +1435,7 @@ type_init(agl_register);
 
 void agl_set_pending_fence(int fd)
 {
-    if (fd < 0) {
-        return;
-    }
+    /* -1 cancels a failed import before another scanout can consume it. */
     pthread_mutex_lock(&agl.lock);
     if (agl.pending_native_fence_fd >= 0) {
         close(agl.pending_native_fence_fd);
@@ -1411,6 +1456,7 @@ void agl_set_window(ANativeWindow *window, uint32_t refresh_rate)
     pthread_mutex_lock(&agl.lock);
     old = agl.pending_window;
     agl.pending_window = window;
+    agl.window_retries = 0;
     agl.refresh_rate = refresh_rate;
     agl.output_width = width;
     agl.output_height = height;
