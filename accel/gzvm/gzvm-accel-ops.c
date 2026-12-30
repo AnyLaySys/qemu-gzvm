@@ -137,10 +137,11 @@ static void gzvm_accel_instance_init(Object *obj)
     s->sorted_ids = NULL;
 }
 
-/* Early-boot 1:1 vCPU affinity stabilizer: prevents cross-cluster vCPU
- * migration during EDK2 + Linux PCI enumeration (eliminating intermittent
- * GZVM PCI BAR/status corruption), then restores original affinity after 15s
- * so Android thermal/power scheduling manages steady-state workloads freely. */
+/*
+ * Keep vCPUs on their initial cores through firmware and PCI enumeration.
+ * On MT6991 an eight-vCPU Windows boot can still be in the loader at 15s.
+ * Count only running VM time so a paused start cannot consume the window.
+ */
 typedef struct {
     int count;
     pid_t tids[64];
@@ -202,6 +203,7 @@ static void gzvm_boot_pin_apply(void *opaque)
         return;
     }
 
+    int window_s = count == 8 ? 60 : 15;
     int pinned = 0;
     for (int i = 0; i < count; i++) {
         cpu_set_t mask;
@@ -212,13 +214,13 @@ static void gzvm_boot_pin_apply(void *opaque)
         }
     }
     bp->count = count;
-    gz_report("gzvm: early-boot vCPU affinity pinned (%d/%d, 15s window)",
-              pinned, count);
+    gz_report("gzvm: early-boot vCPU affinity pinned (%d/%d, %ds window)",
+              pinned, count, window_s);
     timer_free(bp->restore_timer);
-    bp->restore_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
+    bp->restore_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
                                      gzvm_boot_pin_restore, bp);
     timer_mod(bp->restore_timer,
-              qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 15000);
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + window_s * 1000);
 }
 
 static void gzvm_setup_post(AccelState *accel)
