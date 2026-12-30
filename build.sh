@@ -51,7 +51,7 @@ strip="$toolchain/bin/llvm-strip"
 commonCFlags="-O3 -flto=thin -ffunction-sections -fdata-sections -fomit-frame-pointer -mcpu=oryon-1 -fPIC -fno-semantic-interposition -ftls-model=global-dynamic"
 libraryCFlags="$commonCFlags -DNDEBUG"
 commonLdFlags="-flto=thin -Wl,--lto-O3 -Wl,-O3 -Wl,--gc-sections -Wl,--icf=all"
-qemuCFlags="-DGZVM_ANDROID_LIBUCONTEXT $commonCFlags -fno-unwind-tables -fno-asynchronous-unwind-tables -mbranch-protection=none -Wno-error -I$prefix/include -I$prefix/include/pixman-1"
+qemuCFlags="-DGZVM_ANDROID_LIBUCONTEXT $commonCFlags -fno-unwind-tables -fno-asynchronous-unwind-tables -mbranch-protection=none -I$prefix/include -I$prefix/include/pixman-1"
 qemuLdFlags="-L$prefix/lib $commonLdFlags -Wl,-s -lucontext"
 for tool in cmake curl git make meson ninja patchelf perl pkg-config python3 tar; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -294,6 +294,7 @@ buildLibffi() {
     --prefix="$prefix"
     --enable-shared
     --disable-static
+    --disable-multi-os-directory
     --disable-exec-static-tramp
   )
   env CFLAGS="$libraryCFlags" LDFLAGS="$commonLdFlags" "$srcDir/libffi-${libffiVer}/configure" "${configureArgs[@]}"
@@ -355,7 +356,8 @@ buildPcre2() {
   install -m 644 "$outDir/pcre2/libpcre2-8.pc" "$prefix/lib/pkgconfig/libpcre2-8.pc"
 }
 buildGlib() {
-  if [ -f "$prefix/lib/libglib-2.0.so" ]; then
+  local stamp="$outDir/glib/.checked-$glibVer"
+  if [[ -f "$prefix/lib/libglib-2.0.so" && -f "$stamp" ]]; then
     return 0
   fi
   [ -d "$srcDir/glib-${glibVer}" ] || tar -C "$srcDir" -xf "$srcDir/glib-${glibVer}.tar.xz"
@@ -365,7 +367,8 @@ buildGlib() {
   fi
   sed -i "/  'lchmod',/d" "$srcDir/glib-${glibVer}/meson.build"
   sed -i "s/if cc.has_header_symbol('pthread.h', 'pthread_getaffinity_np', prefix : pthread_prefix)/if false and cc.has_header_symbol('pthread.h', 'pthread_getaffinity_np', prefix : pthread_prefix)/" "$srcDir/glib-${glibVer}/meson.build"
-  writeMesonCross "$outDir/glib.cross"
+  # Keep API guards, refcount checks and assertions in the Android build.
+  writeMesonCross "$outDir/glib.cross" ",'-UNDEBUG'"
   rm -rf "$outDir/glib"
   local mesonArgs=(
     --cross-file "$outDir/glib.cross"
@@ -374,8 +377,8 @@ buildGlib() {
     -Doptimization=3
     -Ddebug=false
     -Dglib_debug=disabled
-    -Dglib_assert=false
-    -Dglib_checks=false
+    -Dglib_assert=true
+    -Dglib_checks=true
     -Dtests=false
     -Dman-pages=disabled
     -Ddocumentation=false
@@ -386,6 +389,7 @@ buildGlib() {
   meson setup "$outDir/glib" "$srcDir/glib-${glibVer}" "${mesonArgs[@]}"
   meson compile -C "$outDir/glib" -j"$nCpu"
   meson install -C "$outDir/glib"
+  touch "$stamp"
 }
 buildPixman() {
   if [ -f "$prefix/lib/libpixman-1.so" ]; then
@@ -494,10 +498,12 @@ preparePkgConfig() {
   export PKG_CONFIG="$wrapper"
 }
 buildEpoxy() {
-  if [ -f "$prefix/lib/pkgconfig/epoxy.pc" ] && [ -f "$prefix/lib/libepoxy.so" ]; then
+  local stamp="$outDir/epoxy/.checked"
+  if [[ -f "$prefix/lib/pkgconfig/epoxy.pc" && -f "$prefix/lib/libepoxy.so" && -f "$stamp" ]]; then
     return 0
   fi
-  writeMesonCross "$outDir/epoxy.cross"
+  # Epoxy checks the parsed EGL version with assert().
+  writeMesonCross "$outDir/epoxy.cross" ",'-UNDEBUG'"
   rm -rf "$outDir/epoxy"
   local mesonArgs=(
     --cross-file "$outDir/epoxy.cross"
@@ -513,6 +519,7 @@ buildEpoxy() {
   meson setup "$outDir/epoxy" "$epoxySrc" "${mesonArgs[@]}"
   meson compile -C "$outDir/epoxy" -j"$nCpu"
   meson install -C "$outDir/epoxy"
+  touch "$stamp"
 }
 buildVirglrenderer() {
   local compatDir="$prefix/include/compat"
@@ -616,6 +623,7 @@ buildQemu() {
     --disable-download
     --disable-docs
     --disable-guest-agent
+    --enable-werror
     --disable-cocoa
     --disable-curses
     --disable-capstone
