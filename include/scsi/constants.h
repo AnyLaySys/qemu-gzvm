@@ -168,6 +168,21 @@
  *  SAM Status codes
  */
 
+#ifdef __ANDROID__
+/* Bionic sg.h exports shifted status bytes. QEMU uses wire values. */
+#include <scsi/sg.h>
+#undef GOOD
+#undef CHECK_CONDITION
+#undef CONDITION_GOOD
+#undef BUSY
+#undef INTERMEDIATE_GOOD
+#undef INTERMEDIATE_C_GOOD
+#undef RESERVATION_CONFLICT
+#undef COMMAND_TERMINATED
+#undef ACA_ACTIVE
+#undef TASK_ABORTED
+#endif
+
 #define GOOD                 0x00
 #define CHECK_CONDITION      0x02
 #define CONDITION_GOOD       0x04

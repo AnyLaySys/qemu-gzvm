@@ -177,13 +177,21 @@ static void cpu_common_parse_features(const char *typename, char *features,
     char *val;
     static bool cpu_globals_initialized;
     /* Single "key=value" string being parsed */
-    char *featurestr = features ? strtok(features, ",") : NULL;
+    char *featurestr;
 
     /* should be called only once, catch invalid users */
     assert(!cpu_globals_initialized);
     cpu_globals_initialized = true;
 
-    while (featurestr) {
+    while (features && *features) {
+        featurestr = features;
+        features = strchr(featurestr, ',');
+        if (features) {
+            *features++ = 0;
+        }
+        if (!*featurestr) {
+            continue;
+        }
         val = strchr(featurestr, '=');
         if (val) {
             GlobalProperty *prop = g_new0(typeof(*prop), 1);
@@ -198,7 +206,6 @@ static void cpu_common_parse_features(const char *typename, char *features,
                        featurestr);
             return;
         }
-        featurestr = strtok(NULL, ",");
     }
 }
 
