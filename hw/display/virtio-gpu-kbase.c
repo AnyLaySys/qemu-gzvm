@@ -136,7 +136,7 @@ static void vkbase_async_fence_complete(struct vkbase_async_fence *af,
     g_free(af);
 }
 
-static void vkbase_fence_ready_cb(void *opaque)
+static void vkbase_check_fence(void *opaque, bool expired)
 {
     struct vkbase_async_fence *af = opaque;
     struct sync_file_info info = { 0 };
@@ -146,7 +146,10 @@ static void vkbase_fence_ready_cb(void *opaque)
     do {
         ret = ioctl(af->fence_fd, SYNC_IOC_FILE_INFO, &info);
     } while (ret < 0 && errno == EINTR);
-    if (ret < 0 || info.status <= 0) {
+    if (!ret && !info.status && expired) {
+        af->failed = true;
+        gz_report("virtio-kbase: async fence timeout on ctx %u", af->ctx_id);
+    } else if (ret < 0 || info.status <= 0) {
         af->failed = true;
         gz_report("virtio-kbase: ctx %u fence failed: status=%d errno=%d",
                   af->ctx_id, info.status, ret < 0 ? errno : 0);
@@ -154,12 +157,15 @@ static void vkbase_fence_ready_cb(void *opaque)
     vkbase_async_fence_complete(af, true);
 }
 
+static void vkbase_fence_ready_cb(void *opaque)
+{
+    vkbase_check_fence(opaque, false);
+}
+
 static void vkbase_fence_timeout_cb(void *opaque)
 {
-    struct vkbase_async_fence *af = opaque;
-    af->failed = true;
-    gz_report("virtio-kbase: async fence timeout on ctx %u", af->ctx_id);
-    vkbase_async_fence_complete(af, true);
+    /* Timer and fd can both be ready after a main loop stall. */
+    vkbase_check_fence(opaque, true);
 }
 
 static void vkbase_cancel_fences_for_ctx(VirtIOGPUKbase *k, uint32_t ctx_id,
@@ -505,7 +511,16 @@ static void vkbase_cmd_submit_3d(VirtIOGPU *g,
     }
 
     int fence_fd = -1;
+    int64_t start = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     int ret = vkbase_ctx_submit_ccmd(ctx, buf, cs.size, &fence_fd);
+    int64_t elapsed = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - start;
+
+    if (elapsed >= 1000) {
+        gz_report("virtio-kbase: slow submit ctx=%u fence=%" PRIu64
+                  " took %" PRId64 " ms ret=%d async=%d",
+                  cs.hdr.ctx_id, (uint64_t)cs.hdr.fence_id, elapsed, ret,
+                  fence_fd >= 0);
+    }
     if (buf != stack_buf) {
         g_free(buf);
     }
