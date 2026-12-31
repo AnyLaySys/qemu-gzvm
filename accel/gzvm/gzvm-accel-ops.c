@@ -146,22 +146,49 @@ typedef struct {
     int count;
     pid_t tids[64];
     cpu_set_t saved[64];
+    int target[64];
+    unsigned int attempts[64];
+    int64_t deadline_ms;
     QEMUTimer *restore_timer;
 } GZVMBootPinState;
 
 static GZVMBootPinState gzvm_boot_pin;
 
-static void gzvm_boot_pin_restore(void *opaque)
+static void gzvm_boot_pin_check(void *opaque)
 {
     GZVMBootPinState *bp = opaque;
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
+    bool expired = now >= bp->deadline_ms;
     int restored = 0;
 
     for (int i = 0; i < bp->count; i++) {
-        if (bp->tids[i] > 0 &&
-            sched_setaffinity(bp->tids[i], sizeof(bp->saved[i]),
-                              &bp->saved[i]) == 0) {
-            restored++;
+        cpu_set_t current, pin;
+
+        if (bp->target[i] < 0 ||
+            sched_getaffinity(bp->tids[i], sizeof(current), &current)) {
+            continue;
         }
+        CPU_ZERO(&pin);
+        CPU_SET(bp->target[i], &pin);
+        if (CPU_EQUAL(&current, &pin)) {
+            if (expired && !sched_setaffinity(bp->tids[i], sizeof(pin),
+                                              &bp->saved[i])) {
+                restored++;
+            }
+        } else if (!CPU_EQUAL(&current, &bp->saved[i])) {
+            /* Respect a new cpuset or an explicit placement change. */
+            bp->target[i] = -1;
+        } else if (!expired && bp->attempts[i] < 4) {
+            /* Android may widen the mask when a core is parked. */
+            bp->attempts[i]++;
+            if (!sched_setaffinity(bp->tids[i], sizeof(pin), &pin)) {
+                gz_report("gzvm: reacquired boot affinity for vCPU %d", i);
+            }
+        }
+    }
+    if (!expired) {
+        timer_mod(bp->restore_timer, MIN(now + 1000, bp->deadline_ms));
+        return;
     }
     gz_report("gzvm: boot vCPU affinity restored (%d/%d)", restored, bp->count);
     bp->count = 0;
@@ -209,7 +236,11 @@ static void gzvm_boot_pin_apply(void *opaque)
         cpu_set_t mask;
         CPU_ZERO(&mask);
         CPU_SET(i % nproc, &mask);
-        if (sched_setaffinity(bp->tids[i], sizeof(mask), &mask) == 0) {
+        bp->target[i] = -1;
+        bp->attempts[i] = 0;
+        if (CPU_ISSET(i % nproc, &bp->saved[i]) &&
+            sched_setaffinity(bp->tids[i], sizeof(mask), &mask) == 0) {
+            bp->target[i] = i % nproc;
             pinned++;
         }
     }
@@ -218,9 +249,11 @@ static void gzvm_boot_pin_apply(void *opaque)
               pinned, count, window_s);
     timer_free(bp->restore_timer);
     bp->restore_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
-                                     gzvm_boot_pin_restore, bp);
-    timer_mod(bp->restore_timer,
-              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + window_s * 1000);
+                                     gzvm_boot_pin_check, bp);
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
+    bp->deadline_ms = now + window_s * 1000;
+    timer_mod(bp->restore_timer, count == 4 || count == 8 ?
+              now + 1000 : bp->deadline_ms);
 }
 
 static void gzvm_setup_post(AccelState *accel)
