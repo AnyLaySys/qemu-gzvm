@@ -47,6 +47,7 @@ jobs:
           "$RUNNER_TEMP/check-placement"
           cc -Wall -Werror tests/gzvm-msi.c -o "$RUNNER_TEMP/check-msi"
           "$RUNNER_TEMP/check-msi"
+          bash tests/gzvm-recovery.sh
       - name: Build ARM64 executable and JNI
         run: |
           export alsDir="$RUNNER_TEMP/als"

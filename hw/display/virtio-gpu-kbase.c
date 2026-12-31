@@ -87,6 +87,7 @@ struct vkbase_async_fence {
     bool cancelled;
     bool failed;
     int fence_fd;
+    int64_t deadline_ms;
     QEMUTimer *timer;
     QLIST_ENTRY(vkbase_async_fence) next;
 };
@@ -136,7 +137,11 @@ static void vkbase_async_fence_complete(struct vkbase_async_fence *af,
     g_free(af);
 }
 
-static void vkbase_check_fence(void *opaque, bool expired)
+/* A sync_file notification can be missed while the main loop is stalled.
+ * Recheck the original submission without resubmitting or extending its deadline. */
+#define VKBASE_FENCE_POLL_MS 250
+
+static void vkbase_check_fence(void *opaque, bool from_timer)
 {
     struct vkbase_async_fence *af = opaque;
     struct sync_file_info info = { 0 };
@@ -146,10 +151,21 @@ static void vkbase_check_fence(void *opaque, bool expired)
     do {
         ret = ioctl(af->fence_fd, SYNC_IOC_FILE_INFO, &info);
     } while (ret < 0 && errno == EINTR);
-    if (!ret && !info.status && expired) {
+    if (!ret && !info.status) {
+        int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+
+        if (now < af->deadline_ms) {
+            if (!from_timer) {
+                /* Avoid a level-triggered wake loop on a premature fd event. */
+                qemu_set_fd_handler(af->fence_fd, NULL, NULL, NULL);
+            }
+            timer_mod(af->timer, MIN(now + VKBASE_FENCE_POLL_MS,
+                                     af->deadline_ms));
+            return;
+        }
         af->failed = true;
         gz_report("virtio-kbase: async fence timeout on ctx %u", af->ctx_id);
-    } else if (ret < 0 || info.status <= 0) {
+    } else if (ret < 0 || info.status < 0) {
         af->failed = true;
         gz_report("virtio-kbase: ctx %u fence failed: status=%d errno=%d",
                   af->ctx_id, info.status, ret < 0 ? errno : 0);
@@ -550,7 +566,9 @@ static void vkbase_cmd_submit_3d(VirtIOGPU *g,
         af->fence_fd = fence_fd;
         af->timer = timer_new_ms(QEMU_CLOCK_REALTIME,
                                  vkbase_fence_timeout_cb, af);
-        timer_mod(af->timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 15000);
+        int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+        af->deadline_ms = now + 15000;
+        timer_mod(af->timer, now + VKBASE_FENCE_POLL_MS);
         QLIST_INSERT_HEAD(&k->async_fences, af, next);
         *async_pending = true;
         qemu_set_fd_handler(fence_fd, vkbase_fence_ready_cb, NULL, af);

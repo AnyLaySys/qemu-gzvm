@@ -219,8 +219,14 @@ static void agl_retry_window(uint64_t *serial)
 
     pthread_mutex_lock(&agl.lock);
     if (agl.pending_window && agl.window_serial == *serial &&
-        agl.window_retries < 6 && !agl.stopping) {
-        unsigned delay_ms = 50U << agl.window_retries++;
+        !agl.stopping) {
+        /* Cap the delay, not the number of attempts. A valid Surface can
+         * outlive a slow producer disconnect without another attach event. */
+        unsigned delay_ms = 50U << agl.window_retries;
+
+        if (agl.window_retries < 5) {
+            agl.window_retries++;
+        }
 
         clock_gettime(CLOCK_MONOTONIC, &deadline);
         deadline.tv_nsec += (long)delay_ms * 1000000L;
