@@ -85,6 +85,11 @@ static void virtio_gpu_invalidate_display(void *opaque)
 
 static bool virtio_gpu_update_display(void *opaque)
 {
+    VirtIOGPUBase *g = opaque;
+
+    if (g->boot_fb && !g->scanout[0].resource_id) {
+        ramfb_display_update(g->scanout[0].con, g->boot_fb);
+    }
     return true;
 }
 

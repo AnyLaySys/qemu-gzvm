@@ -464,6 +464,10 @@ void virtio_gpu_disable_scanout(VirtIOGPU *g, int scanout_id)
 {
     struct virtio_gpu_scanout *scanout = &g->parent_obj.scanout[scanout_id];
 
+    if (!scanout_id && !scanout->resource_id &&
+        ramfb_active(g->parent_obj.boot_fb)) {
+        return;
+    }
     virtio_gpu_release_scanout_dmabuf(g, scanout_id);
     qemu_console_gl_scanout_disable(scanout->con);
     qemu_console_set_surface(scanout->con, NULL);
@@ -1842,6 +1846,10 @@ static void virtio_gpu_reset_bh(void *opaque)
     }
 
     for (i = 0; i < g->parent_obj.conf.max_outputs; i++) {
+        /* A virtio reset does not reset the independent firmware GOP. */
+        if (i == 0 && ramfb_active(g->parent_obj.boot_fb)) {
+            continue;
+        }
         qemu_console_set_surface(g->parent_obj.scanout[i].con, NULL);
     }
 

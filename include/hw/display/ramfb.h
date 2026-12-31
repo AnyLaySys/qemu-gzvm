@@ -5,6 +5,8 @@
 
 /* ramfb.c */
 typedef struct RAMFBState RAMFBState;
+bool ramfb_active(const RAMFBState *s);
+void ramfb_disable(RAMFBState *s);
 void ramfb_display_update(QemuConsole *con, RAMFBState *s);
 RAMFBState *ramfb_setup(bool romfile, Error **errp);
 

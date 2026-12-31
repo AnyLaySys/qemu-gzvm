@@ -1097,11 +1097,17 @@ static void vkbase_process_cmd(VirtIOGPU *g,
         if (!cmd->error && ss.scanout_id < b->conf.max_outputs) {
             /* A later unref of the old blob must not disable the 2D output. */
             k->scanout_dmabuf[ss.scanout_id] = NULL;
+            if (b->scanout[0].resource_id && ramfb_active(b->boot_fb)) {
+                ramfb_disable(b->boot_fb);
+            }
         }
         return;
     }
     case VIRTIO_GPU_CMD_SET_SCANOUT_BLOB:
         vkbase_cmd_set_scanout_blob(g, cmd);
+        if (!cmd->error && b->scanout[0].resource_id && ramfb_active(b->boot_fb)) {
+            ramfb_disable(b->boot_fb);
+        }
         break;
     case VIRTIO_GPU_CMD_RESOURCE_UNREF: {
         struct virtio_gpu_resource_unref unref;
@@ -1230,6 +1236,12 @@ static void virtio_gpu_kbase_realize(DeviceState *qdev, Error **errp)
                                arena.size, arena.host_ptr);
     memory_region_add_subregion(&b->hostmem, 0, &k->arena_mr);
 
+    if (k->ramfb) {
+        b->boot_fb = ramfb_setup(false, errp);
+        if (!b->boot_fb) {
+            return;
+        }
+    }
     virtio_gpu_device_realize(qdev, errp);
 }
 
@@ -1268,6 +1280,7 @@ static void virtio_gpu_kbase_unrealize(DeviceState *qdev)
 }
 
 static const Property virtio_gpu_kbase_properties[] = {
+    DEFINE_PROP_BOOL("ramfb", VirtIOGPUKbase, ramfb, false),
     DEFINE_PROP_STRING("mali_dev", VirtIOGPUKbase, mali_dev),
     /* Default true: MTK Dimensity 9400 Mali-G925 ACE-Lite snoops CPU caches
      * for USER_BUFFER Arena imports (BASE_MEM_COHERENT_SYSTEM). Timeline L2

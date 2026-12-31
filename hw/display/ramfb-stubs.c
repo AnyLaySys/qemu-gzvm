@@ -4,6 +4,15 @@
 
 const VMStateDescription ramfb_vmstate = {};
 
+bool ramfb_active(const RAMFBState *s)
+{
+    return false;
+}
+
+void ramfb_disable(RAMFBState *s)
+{
+}
+
 void ramfb_display_update(QemuConsole *con, RAMFBState *s)
 {
 }

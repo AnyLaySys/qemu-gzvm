@@ -18,6 +18,7 @@
 #include "qemu/units.h"
 #include "ui/qemu-pixman.h"
 #include "ui/console.h"
+#include "hw/display/ramfb.h"
 #include "hw/virtio/virtio.h"
 #include "qemu/log.h"
 #include "system/vhost-user-backend.h"
@@ -167,6 +168,7 @@ struct VirtIOGPUBase {
     struct virtio_gpu_config virtio_config;
     const GraphicHwOps *hw_ops;
 
+    RAMFBState *boot_fb;
     int renderer_blocked;
     int enable;
 
@@ -317,6 +319,7 @@ struct VirtIOGPUKbase {
     QLIST_HEAD(, vkbase_async_fence) async_fences;
     char *mali_dev;
     bool io_coherent;
+    bool ramfb;
     uint64_t vram_size;
     bool fence_failed; /* Set until device recreation, including across ctx resets */
 };

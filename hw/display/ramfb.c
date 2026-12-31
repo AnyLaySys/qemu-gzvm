@@ -167,6 +167,18 @@ static void ramfb_fw_cfg_write(void *dev, off_t offset, size_t len)
 #endif
 }
 
+bool ramfb_active(const RAMFBState *s)
+{
+    return s && s->width && s->height;
+}
+
+/* Only a fresh firmware configuration can reacquire the console. */
+void ramfb_disable(RAMFBState *s)
+{
+    s->width = s->height = 0;
+    g_clear_pointer(&s->ds, qemu_free_displaysurface);
+}
+
 void ramfb_display_update(QemuConsole *con, RAMFBState *s)
 {
     if (!s->width || !s->height) {
