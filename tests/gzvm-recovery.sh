@@ -60,12 +60,39 @@ C
 sed -n '/^#define VKBASE_FENCE_POLL_MS/,/^static void vkbase_cancel_fences_for_ctx(/{ /^static void vkbase_cancel_fences_for_ctx(/!p; }' hw/display/virtio-gpu-kbase.c >>"$tmp/recovery.c"
 sed -n '/^static void agl_retry_window(/,/^}/p' ui/agl.c >>"$tmp/recovery.c"
 cat >>"$tmp/recovery.c" <<'C'
+typedef int EGLSurface;
+typedef struct { int w, h; } ANativeWindow;
+#define ANativeWindow_getWidth(win) ((win)->w)
+#define ANativeWindow_getHeight(win) ((win)->h)
+static void agl_release_surface(EGLSurface *s, ANativeWindow **win)
+{
+    *s = 0;
+    *win = NULL;
+}
+C
+sed -n '/^static bool agl_window_ready(/,/^}/p' ui/agl.c >>"$tmp/recovery.c"
+cat >>"$tmp/recovery.c" <<'C'
+static void check_resize(int width, int height, bool ready)
+{
+    EGLSurface surface = 1;
+    ANativeWindow native = {width, height}, *win = &native;
+    uint64_t serial = 7;
+    int w, h, before = waits;
+    assert(agl_window_ready(&surface, &win, &serial, &w, &h) == ready);
+    assert(w == width && h == height);
+    assert(serial == (ready ? 7 : 0) && waits == before + !ready);
+    assert(surface == ready && win == (ready ? &native : NULL));
+}
 int main(int argc, char **argv)
 {
     (void)argv;
     if (argc > 1) {
         agl.pending_window = true;
         agl.window_serial = 7;
+        check_resize(0, 720, false);
+        check_resize(1280, -1, false);
+        check_resize(1280, 720, true);
+        agl.window_retries = waits = 0;
         for (int i = 0; i < 40; i++) {
             uint64_t serial = 7;
             agl_retry_window(&serial);

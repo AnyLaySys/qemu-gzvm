@@ -304,6 +304,22 @@ static void agl_apply_window(EGLSurface *surface, ANativeWindow **window,
     eglSwapInterval(qemu_egl_display, 1);
 }
 
+/* A newly attached Surface can still be negotiating its size. Check
+ * before taking damage and fences from the pending frame: an idle
+ * desktop may never send another update to wake the presenter up. */
+static bool agl_window_ready(EGLSurface *surface, ANativeWindow **window,
+                             uint64_t *serial, int *width, int *height)
+{
+    *width = ANativeWindow_getWidth(*window);
+    *height = ANativeWindow_getHeight(*window);
+    if (*width > 0 && *height > 0) {
+        return true;
+    }
+    agl_release_surface(surface, window);
+    agl_retry_window(serial);
+    return false;
+}
+
 static bool agl_take_frame(AGLFrame *frame)
 {
     pthread_mutex_lock(&agl.lock);
@@ -595,6 +611,11 @@ static void *agl_render_thread(void *opaque)
             continue;
         }
 
+        if (!agl_window_ready(&surface, &window, &window_serial,
+                              &window_width, &window_height)) {
+            continue;
+        }
+
         if (!agl_take_frame(&frame)) {
             continue;
         }
@@ -651,11 +672,6 @@ static void *agl_render_thread(void *opaque)
             frame.fence = NULL;
         }
 
-        window_width = ANativeWindow_getWidth(window);
-        window_height = ANativeWindow_getHeight(window);
-        if (window_width <= 0 || window_height <= 0) {
-            goto frame_done;
-        }
         source_texture = frame.texture;
         source_width = frame.width;
         source_height = frame.height;
