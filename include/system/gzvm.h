@@ -48,6 +48,10 @@ int gzvm_arm_set_dtb(uint64_t dtb_start, uint64_t dtb_size);
 void gzvm_set_gic_bases(uint64_t dist_base, uint64_t redist_base,
                         uint64_t redist_size);
 void gzvm_set_ram_base(uint64_t base);
+bool gzvm_pin_cppc_cpus(unsigned count);
+/* Register under the BQL. Samples are delivered under the BQL too. */
+typedef void GzvmFreqCallback(void *opaque, int host_cpu, unsigned khz);
+void gzvm_set_freq_callback(CPUState *cpu, GzvmFreqCallback *cb, void *opaque);
 void gzvm_embedded_cleanup(void);
 
 #endif

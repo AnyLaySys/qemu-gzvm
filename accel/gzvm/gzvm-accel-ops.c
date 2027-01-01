@@ -256,6 +256,51 @@ static void gzvm_boot_pin_apply(void *opaque)
               now + 1000 : bp->deadline_ms);
 }
 
+/* Publish the per-core CPPC topology only after every vCPU is pinned. */
+bool gzvm_pin_cppc_cpus(unsigned count)
+{
+    GZVMState *s = GZVM_STATE(current_accel());
+    cpu_set_t saved[16], pin, current;
+    pid_t tids[16] = { 0 };
+    unsigned i;
+
+    if (!count || count > ARRAY_SIZE(saved) ||
+        g_strcmp0(getenv("GZVM_PHONE_PLACEMENT"), "1") == 0 ||
+        g_strcmp0(getenv("GZVM_BOOT_PIN"), "0") == 0) {
+        return false;
+    }
+    for (i = 0; i < count; i++) {
+        CPUState *cpu = qemu_get_cpu(i);
+
+        if (!cpu || !cpu->created || cpu->thread_id <= 0 ||
+            sched_getaffinity(cpu->thread_id, sizeof(saved[i]), &saved[i]) ||
+            !CPU_ISSET(i, &saved[i])) {
+            goto rollback;
+        }
+        CPU_ZERO(&pin);
+        CPU_SET(i, &pin);
+        if (sched_setaffinity(cpu->thread_id, sizeof(pin), &pin)) {
+            goto rollback;
+        }
+        tids[i] = cpu->thread_id;
+        if (sched_getaffinity(tids[i], sizeof(current), &current) ||
+            !CPU_EQUAL(&current, &pin)) {
+            goto rollback;
+        }
+    }
+    s->cppc_pinned = true;
+    return true;
+
+rollback:
+    gz_report("gzvm: CPPC cannot pin cpu=%u", i);
+    for (i = 0; i < count; i++) {
+        if (tids[i] && sched_setaffinity(tids[i], sizeof(pin), &saved[i])) {
+            gz_report("gzvm: CPPC rollback failed cpu=%u", i);
+        }
+    }
+    return false;
+}
+
 static void gzvm_setup_post(AccelState *accel)
 {
     MachineState *ms = MACHINE(qdev_get_machine());
@@ -263,6 +308,9 @@ static void gzvm_setup_post(AccelState *accel)
     if (r < 0) {
         gz_report("gzvm: VM start failed");
         exit(EXIT_FAILURE);
+    } else if (GZVM_STATE(accel)->cppc_pinned) {
+        /* Each sampling thread maintains its own affinity outside the BQL. */
+        return;
     } else if (ms->smp.cpus == 8 && ms->smp.max_cpus == 8 &&
                g_strcmp0(getenv("GZVM_PHONE_PLACEMENT"), "1") == 0) {
         GZVMState *s = GZVM_STATE(accel);

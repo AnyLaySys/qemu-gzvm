@@ -14,6 +14,7 @@
 #include "qemu/queue.h"
 #include "accel/accel-ops.h"
 #include "system/gzvm_report.h"
+#include "system/gzvm.h"
 #include "system/memory.h"
 #include "linux-headers/linux/gzvm.h"
 
@@ -38,6 +39,7 @@ struct GZVMState {
     QEMUTimer *placement_timer;
     int64_t placement_start_ms;
     int placement_mode;
+    bool cppc_pinned;
     QemuMutex slots_lock;
     gzvm_slot *slots;
     gint *sorted_ids;
@@ -60,6 +62,11 @@ struct GZVMState {
 struct GZVCPUState {
     int fd;
     struct gzvm_vcpu_run *run;
+    GzvmFreqCallback *freq_cb;
+    void *freq_opaque;
+    int64_t next_sample;
+    int64_t next_pin_check;
+    int freq_fd[16]; /* fd + 1, zero when unopened */
 };
 
 #define GZVCPU(cpu) ((struct GZVCPUState *)(cpu)->accel)
